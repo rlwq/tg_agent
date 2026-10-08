@@ -64,29 +64,66 @@ SUMMARY = {"situation": "Спорят о матче, Вова ждёт мнен�
            "relevant_facts": [{"id": "f1", "text": "Вова болеет за Спартак"}], "key_messages": ["3"]}
 
 
-async def test_full_cycle_answers_and_remembers(tmp_path):
+SHIFT = [("shift_chat", {"new_pinned_id": "1", "summary": [
+    {"title": "Матч", "who_said_what": "Вова и Тимур спорят", "from_ts": "08.10 18:40", "to_ts": "08.10 18:40"}]})]
+
+
+async def test_full_cycle_chain_of_actions(tmp_path):
     llm = FakeLLM({
         "filter": [{"decision": "pass", "memory_flag": True, "reason": "Вова спросил бота про матч"}],
-        "memory": [{"new_pinned_id": "1", "summary": [{"title": "Матч", "who_said_what": "Вова и Тимур спорят",
-                                                         "from_ts": "18:40", "to_ts": "18:40"}]}],
+        "memory": [SHIFT],
         "summarizer": [SUMMARY],
-        "responder": [{"action": "answer", "reply_to": "3", "text": "Ставлю на ничью", "emoji": None,
-                       "remember": [{"op": "add", "id": None, "text": "Вова спорит с Тимуром о матчах"}]}],
+        "responder": [
+            [("react", {"message_id": "2", "emoji": "🤔"}),
+             ("answer", {"reply_to": "3", "text": "Ставлю на ничью"}),
+             ("remember_add", {"text": "Вова спорит с Тимуром о матчах"})],
+            [("answer", {"reply_to": "999", "text": "ещё"})],
+            [("react", {"message_id": "1001", "emoji": "👍"})],
+            "готово",
+        ],
     })
     chat = FakeChat()
     orch, store, ltm = make(tmp_path, llm, chat)
     block = await orch.run_cycle(trig())
 
-    assert llm.steps() == ["filter", "memory", "summarizer", "responder"]
-    assert chat.sent == [("answer", "Ставлю на ничью", "3")]
-    assert store.last_messages(1)[0].is_bot  # ответ бота попал в журнал
+    assert llm.steps() == ["filter", "memory", "summarizer", "responder", "responder", "responder", "responder"]
+    assert chat.sent == [("react", "🤔", "2"), ("answer", "Ставлю на ничью", "3"), ("react", "👍", "1001")]
+    assert store.get_message("1001").is_bot  # ответ бота попал в журнал
     assert any(f.text == "Вова спорит с Тимуром о матчах" for f in ltm.search("спорит матч"))
-    for line in ("триггер: пауза после цепочки", "фильтр       дальше · память: да", "агент-память",
-                 "поиск        2 факта", "ответчик     answer → Вова «бот, кто выиграет?»",
-                 "запомнить    + «Вова спорит с Тимуром о матчах»", "подробно: details/1.json"):
-        assert line in block, line
+    body = block.splitlines()[1:-1]
+    assert body[3].startswith("поиск        2 факта: ")  # порядок найденного не важен
+    body[3] = "поиск"
+    assert body == [
+        "фильтр       дальше · память: да",
+        "             «Вова спросил бота про матч»",
+        "агент-память закреплённое не сдвинуто · новая тема «Матч»",
+        "поиск",
+        "саммарайзер  «Спорят о матче, Вова ждёт мнения бота»",
+        "ответчик     react 🤔 → Тимур «ЦСКА порвёт»",
+        "             answer → Вова «бот, кто выиграет?»",
+        "             «Ставлю на ничью»",
+        "запомнить    + «Вова спорит с Тимуром о матчах»",
+        "ответчик     поправка: answer: сообщение 999 не найдено",
+        "             react 👍 → Бот «Ставлю на ничью»",
+    ]
+    assert "подробно: details/1.json" in block
     details = json.loads((tmp_path / "details" / "1.json").read_text())
-    assert "Вова" in json.dumps(details, ensure_ascii=False)
+    assert [s["step"] for s in details["steps"]].count("responder") == 4
+
+
+async def test_memory_do_nothing_and_silent_responder(tmp_path):
+    llm = FakeLLM({
+        "filter": [{"decision": "pass", "memory_flag": True, "reason": "вопрос боту"}],
+        "memory": [[("do_nothing", {})]],
+        "summarizer": [SUMMARY],
+        "responder": ["сказать нечего"],
+    })
+    chat = FakeChat()
+    orch, store, _ = make(tmp_path, llm, chat)
+    block = await orch.run_cycle(trig())
+    assert "агент-память ничего не делаем" in block
+    assert "ответчик     молчим" in block and "запомнить" not in block
+    assert chat.sent == [] and store.get_state("pinned_id") is None
 
 
 async def test_skip_is_two_lines(tmp_path):
@@ -108,9 +145,9 @@ async def test_filter_broken_json_twice_means_silence(tmp_path):
 async def test_memory_agent_failure_keeps_going(tmp_path):
     llm = FakeLLM({
         "filter": [{"decision": "pass", "memory_flag": True, "reason": "вопрос боту"}],
-        "memory": ["плохо", "плохо"],
+        "memory": [RuntimeError("500")],
         "summarizer": [SUMMARY],
-        "responder": [{"action": "react", "reply_to": "3", "text": None, "emoji": "👍", "remember": []}],
+        "responder": [[("react", {"message_id": "3", "emoji": "👍"})]],
     })
     chat = FakeChat()
     orch, store, _ = make(tmp_path, llm, chat)
@@ -124,11 +161,28 @@ async def test_send_error_is_logged(tmp_path):
     llm = FakeLLM({
         "filter": [{"decision": "pass", "memory_flag": False, "reason": "вопрос боту"}],
         "summarizer": [SUMMARY],
-        "responder": [{"action": "message", "reply_to": None, "text": "привет", "emoji": None, "remember": []}],
+        "responder": [[("message", {"text": "привет"})], "не вышло"],
     })
     orch, _, _ = make(tmp_path, llm, FakeChat(fail=True))
     block = await orch.run_cycle(trig())
-    assert "отправка" in block and "сеть отвалилась" in block
+    assert "ответчик     молчим" in block
+    assert "отправка     ОШИБКА · message: RuntimeError: сеть отвалилась" in block
+    tool_result = llm.calls[-1]["messages"][-1]["content"][0]
+    assert tool_result["is_error"] and "не отправилось: сеть отвалилась" in tool_result["content"]
+
+
+async def test_responder_api_error_mid_chain(tmp_path):
+    llm = FakeLLM({
+        "filter": [{"decision": "pass", "memory_flag": False, "reason": "вопрос боту"}],
+        "summarizer": [SUMMARY],
+        "responder": [[("answer", {"reply_to": "3", "text": "ничья"})], RuntimeError("500")],
+    })
+    chat = FakeChat()
+    orch, _, _ = make(tmp_path, llm, chat)
+    block = await orch.run_cycle(trig())
+    assert chat.sent == [("answer", "ничья", "3")]
+    assert "ответчик     answer → Вова «бот, кто выиграет?»" in block
+    assert "ответчик     ОШИБКА" in block and "молчим" not in block
 
 
 async def test_triggers_during_cycle_merge_into_one_rerun(tmp_path):
