@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
@@ -72,22 +72,6 @@ class SummaryResult:
     relevant_topics: list[str]
     relevant_facts: list[Fact]  # только из найденных, с исходными id
     key_messages: list[str]  # id сообщений
-
-
-@dataclass
-class RememberOp:
-    op: Literal["add", "update", "delete"]
-    id: str | None = None
-    text: str | None = None
-
-
-@dataclass
-class ResponderResult:
-    action: Literal["answer", "message", "react", "silent"]
-    reply_to: str | None = None
-    text: str | None = None
-    emoji: str | None = None
-    remember: list[RememberOp] = field(default_factory=list)
 
 
 @dataclass

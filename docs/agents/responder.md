@@ -114,6 +114,146 @@ id сообщений бери только из показанных во вх�
 (ответ без туллов: цепочка закончена)
 ```
 
+
+## Описания туллов (дословно из кода)
+
+Модель видит эти описания и схемы входа. Схемы строгие (`strict: true`).
+
+### `answer`
+
+Ответить на конкретное сообщение чата (reply).
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "reply_to": {
+      "type": "string",
+      "description": "id сообщения, на которое отвечаешь"
+    },
+    "text": {
+      "type": "string",
+      "description": "текст ответа"
+    }
+  },
+  "required": [
+    "reply_to",
+    "text"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `message`
+
+Просто написать сообщение в чат.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "текст сообщения"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `react`
+
+Поставить реакцию на сообщение.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "description": "id сообщения"
+    },
+    "emoji": {
+      "type": "string",
+      "description": "один эмодзи из стандартных реакций Telegram"
+    }
+  },
+  "required": [
+    "message_id",
+    "emoji"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `remember_add`
+
+Записать новый факт в долгую память.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "факт одной короткой фразой"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `remember_update`
+
+Заменить текст известного факта.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "id факта"
+    },
+    "text": {
+      "type": "string",
+      "description": "новый текст факта"
+    }
+  },
+  "required": [
+    "id",
+    "text"
+  ],
+  "additionalProperties": false
+}
+```
+
+### `remember_delete`
+
+Удалить неверный факт.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "id факта"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "additionalProperties": false
+}
+```
+
 ## Ожидаемый вывод
 
 Цепочка вызовов туллов (возможно пустая). Итог цикла для лога: список выполненных действий по порядку и список ошибок.
@@ -125,7 +265,7 @@ id сообщений бери только из показанных во вх�
 - `answer` и `react`: id сообщения должен быть из входа или из сообщений, которые бот отправил в этой цепочке. Иначе ошибка `сообщение 999 не найдено`.
 - `answer`, `message`, `remember_add`, `remember_update`: пустой текст → ошибка `пустой текст`.
 - `react`: пустой эмодзи → ошибка.
-- `remember_update` и `remember_delete`: id факта должен быть из `facts` или добавлен в этой цепочке. Иначе ошибка `факт f99 не из известных`.
+- `remember_update` и `remember_delete`: id факта должен быть из `facts`, добавлен в этой цепочке или назван как похожий в результате `remember_add`. Иначе ошибка `факт f99 не из известных`. Если факт не нашёлся в памяти: `факт f3 не найден`.
 - Ошибка отправки в Telegram → модель получает `не отправилось: <причина>`, в лог пишется `ОШИБКА`.
 
 ## Читаемый лог

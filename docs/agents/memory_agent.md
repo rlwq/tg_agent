@@ -91,6 +91,71 @@
 
 Схемы туллов строгие (`strict: true`, `additionalProperties: false`, все поля обязательны).
 
+
+## Описания туллов (дословно из кода)
+
+Модель видит эти описания и схемы входа. Схемы строгие (`strict: true`).
+
+### `do_nothing`
+
+Ничего не меняет.
+
+```json
+{
+  "type": "object",
+  "properties": {},
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+### `shift_chat`
+
+Сдвигает закреплённое и заменяет сводку целиком.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "new_pinned_id": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "who_said_what": {
+            "type": "string"
+          },
+          "from_ts": {
+            "type": "string"
+          },
+          "to_ts": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "who_said_what",
+          "from_ts",
+          "to_ts"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "new_pinned_id",
+    "summary"
+  ],
+  "additionalProperties": false
+}
+```
+
 ## Ожидаемый вывод
 
 Ровно один вызов тулла: `do_nothing` или `shift_chat`.

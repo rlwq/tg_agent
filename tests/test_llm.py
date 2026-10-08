@@ -169,3 +169,128 @@ async def test_anthropic_api_error():
     client = stub_client(anthropic.APIConnectionError(request=None))
     with pytest.raises(StepFailed, match="ошибка API"):
         await AnthropicLLM(client).json("filter", "m", "s", "p", SCHEMA)
+
+
+# ---------- tools(): AnthropicLLM с заглушкой клиента ----------
+
+TOOL = {
+    "name": "shift_chat",
+    "description": "сдвиг",
+    "input_schema": {
+        "type": "object",
+        "properties": {"new_pinned_id": {"type": "string"}},
+        "required": ["new_pinned_id"],
+        "additionalProperties": False,
+    },
+}
+
+
+def tool_resp(*blocks, stop_reason="tool_use", stop_details=None, inp=100, out=20):
+    content = [SimpleNamespace(type="thinking", thinking="думаю…", signature="sig")]
+    for b in blocks:
+        if isinstance(b, str):
+            content.append(SimpleNamespace(type="text", text=b))
+        else:
+            name, data, id = b
+            content.append(SimpleNamespace(type="tool_use", id=id, name=name, input=data))
+    usage = SimpleNamespace(input_tokens=inp, output_tokens=out, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    return SimpleNamespace(content=content, stop_reason=stop_reason, stop_details=stop_details, usage=usage)
+
+
+MSGS = [{"role": "user", "content": "PROMPT"}]
+
+
+async def test_tools_parses_tool_use_and_keeps_thinking():
+    client = stub_client(tool_resp("сдвигаю", ("shift_chat", {"new_pinned_id": "5"}, "toolu_1")))
+    turn = await AnthropicLLM(client).tools("memory", "claude-opus-5-5", "SYS", MSGS, [TOOL], max_tokens=777)
+    assert [(t.id, t.name, t.input) for t in turn.tool_uses] == [("toolu_1", "shift_chat", {"new_pinned_id": "5"})]
+    assert turn.text == "сдвигаю"  # thinking в текст не попадает
+    assert turn.stop_reason == "tool_use"
+    assert [b.type for b in turn.content] == ["thinking", "text", "tool_use"]  # thinking сохранён
+    assert turn.content[0].signature == "sig"
+    assert turn.call.prompt == "PROMPT" and turn.call.system == "SYS"
+    assert '"thinking"' in turn.call.raw and "toolu_1" in turn.call.raw
+    assert turn.call.parsed["tool_uses"] == [{"name": "shift_chat", "input": {"new_pinned_id": "5"}}]
+    assert turn.call.input_tokens == 100 and turn.call.output_tokens == 20
+    kw = client.messages.kwargs[0]
+    assert kw["model"] == "claude-opus-5-5" and kw["max_tokens"] == 777 and kw["system"] == "SYS"
+    assert kw["messages"] == MSGS
+    assert kw["tools"] == [{**TOOL, "strict": True}]
+    assert "tool_choice" not in kw and "thinking" not in kw
+    assert "output_config" not in kw  # memory без записи в DEFAULT_EFFORT
+
+
+async def test_tools_effort_and_prompt_from_tool_results():
+    client = stub_client(tool_resp("готово", stop_reason="end_turn"))
+    msgs = MSGS + [
+        {"role": "assistant", "content": [{"type": "text", "text": "x"}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ок"}]},
+    ]
+    turn = await AnthropicLLM(client, effort={"responder": "high"}).tools("responder", "claude-opus-5-5", "s", msgs, [TOOL])
+    assert turn.tool_uses == [] and turn.text == "готово" and turn.stop_reason == "end_turn"
+    assert client.messages.kwargs[0]["output_config"] == {"effort": "high"}
+    assert client.messages.kwargs[0]["max_tokens"] == 16000
+    assert "tool_result" in turn.call.prompt and "ок" in turn.call.prompt
+
+
+async def test_tools_refusal_no_retry():
+    details = SimpleNamespace(category="cyber", explanation="nope")
+    client = stub_client(tool_resp(stop_reason="refusal", stop_details=details), tool_resp())
+    with pytest.raises(StepFailed) as ei:
+        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
+    assert "отказ модели" in ei.value.reason and "cyber" in ei.value.reason
+    assert len(client.messages.kwargs) == 1
+
+
+async def test_tools_max_tokens_retry_then_ok_and_fail():
+    ok = ("shift_chat", {"new_pinned_id": "5"}, "toolu_2")
+    client = stub_client(tool_resp("…", stop_reason="max_tokens", inp=10, out=1), tool_resp(ok, inp=10, out=2))
+    turn = await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
+    assert turn.call.attempts == 2 and turn.call.input_tokens == 20 and turn.call.output_tokens == 3
+    client = stub_client(tool_resp(stop_reason="max_tokens"), tool_resp(stop_reason="max_tokens"), tool_resp(ok))
+    with pytest.raises(StepFailed, match="max_tokens"):
+        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
+    assert len(client.messages.kwargs) == 2
+
+
+async def test_tools_invalid_input_retry():
+    bad = ("shift_chat", {"new_pinned_id": 5}, "toolu_3")
+    unknown = ("drop_table", {}, "toolu_4")
+    good = ("shift_chat", {"new_pinned_id": "5"}, "toolu_5")
+    client = stub_client(tool_resp(bad), tool_resp(good))
+    turn = await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
+    assert turn.call.attempts == 2 and turn.tool_uses[0].id == "toolu_5"
+    client = stub_client(tool_resp(bad), tool_resp(unknown))
+    with pytest.raises(StepFailed) as ei:
+        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
+    assert "неизвестный тулл" in ei.value.reason
+    assert "не по схеме" in ei.value.calls[0].error
+    assert len(client.messages.kwargs) == 2
+
+
+async def test_tools_api_error():
+    import anthropic
+
+    client = stub_client(anthropic.APIConnectionError(request=None))
+    with pytest.raises(StepFailed, match="ошибка API"):
+        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
+
+
+# ---------- tools() на FakeLLM ----------
+
+
+async def test_fake_tools_turns_and_end():
+    llm = FakeLLM({"responder": [[("react", {"message_id": "1"}), ("answer", {"text": "да"})], "готово"]})
+    t1 = await llm.tools("responder", "m", "s", MSGS, [])
+    assert [(t.id, t.name) for t in t1.tool_uses] == [("tu_1", "react"), ("tu_2", "answer")]
+    msgs = MSGS + [
+        {"role": "assistant", "content": t1.content},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "ок"}]},
+    ]
+    t2 = await llm.tools("responder", "m", "s", msgs, [])
+    assert t2.tool_uses == [] and t2.text == "готово"
+    assert llm.calls[1]["messages"][-1]["content"][0]["tool_use_id"] == "tu_1"
+    t3 = await llm.tools("responder", "m", "s", msgs, [])  # ходы кончились → конец без ошибки
+    assert t3.tool_uses == [] and t3.text == ""
+    with pytest.raises(StepFailed):
+        await FakeLLM({"responder": [RuntimeError("boom")]}).tools("responder", "m", "s", MSGS, [])

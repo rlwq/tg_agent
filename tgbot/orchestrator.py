@@ -17,7 +17,7 @@ from .cyclelog import CycleLog, msg_ref, quote
 from .llm import LLM
 from .memory.long_term import LongTermMemory
 from .memory.short_term import ShortTermMemory
-from .models import Message, ResponderResult, StepFailed, Trigger, TriggerKind
+from .models import Fact, Message, StepFailed, Trigger, TriggerKind
 from .storage import Store
 
 log = logging.getLogger("tgbot")
@@ -142,13 +142,13 @@ class Orchestrator:
         if flt.memory_flag or safety:
             memory_ran = True
             try:
-                mem, call = await run_memory_agent(
+                mem, call, mem_notes = await run_memory_agent(
                     self.llm, self.s.cheap_model, summary, messages, self.bot_name
                 )
                 clog.calls(call)
-                desc = self.stm.apply(mem, trigger.chain_start_id)
+                desc = self.stm.apply(mem, trigger.chain_start_id) if mem is not None else "ничего не делаем"
                 more = [f"страховка: {safety}"] if safety and not flt.memory_flag else []
-                clog.step("агент-память", desc, *more)
+                clog.step("агент-память", desc, *more, *[f"поправка: {x}" for x in mem_notes])
             except StepFailed as e:
                 clog.calls(*e.calls)
                 clog.error("агент-память", e.reason + " · оставили старую сводку")
@@ -178,23 +178,19 @@ class Orchestrator:
             return clog.finish()
         clog.step("саммарайзер", quote(summ.situation))
 
-        # 8. Ответчик
+        # 8–9. Ответчик: каждый тулл выполняется сразу (в чат или в долгую память)
         key = [m for i in summ.key_messages if (m := self.store.get_message(i))]
         recent = self.store.last_messages(self.s.recent_for_responder)
+        tools = _ChainTools(self)
         try:
-            res, call, notes = await run_responder(
-                self.llm, self.s.responder_model, summ, key, recent, self.bot_name
+            run = await run_responder(
+                self.llm, self.s.responder_model, summ, key, recent, self.bot_name, tools
             )
-            clog.calls(call)
+            clog.calls(*run.calls)
+            tools.write(clog)
         except StepFailed as e:
             clog.calls(*e.calls)
-            clog.error("ответчик", e.reason + " · молчим")
-            return clog.finish()
-        clog.step("ответчик", *self._action_lines(res), *[f"поправка: {x}" for x in notes])
-
-        # 9. Действие в Telegram, затем «запомнить»
-        await self._act(res, clog)
-        await self._remember(res, clog)
+            tools.write(clog, failed=e.reason)
         return clog.finish()
 
     def _new_ids(self) -> set[str]:
@@ -215,48 +211,95 @@ class Orchestrator:
         rest = f", +{len(facts) - 2}" if len(facts) > 2 else ""
         return f"{len(facts)} {plural(len(facts), 'факт', 'факта', 'фактов')}: {shown}{rest}"
 
-    def _action_lines(self, res: ResponderResult) -> list[str]:
-        target = self.store.get_message(res.reply_to) if res.reply_to else None
-        ref = f" → {msg_ref(target)}" if target else ""
-        if res.action == "answer":
-            return [f"answer{ref}", quote(res.text or "")]
-        if res.action == "message":
-            return ["message", quote(res.text or "")]
-        if res.action == "react":
-            return [f"react {res.emoji}{ref}"]
-        return ["silent"]
 
-    async def _act(self, res: ResponderResult, clog: CycleLog) -> None:
+class _ChainTools:
+    """Исполнитель туллов ответчика: действие сразу в чат или в долгую память, строки читаемого лога
+    копятся в порядке выполнения (docs/agents/responder.md, «Читаемый лог»)."""
+
+    def __init__(self, orch: Orchestrator):
+        self.o = orch
+        self.lines: list[tuple[str, str]] = []  # (шаг, строка)
+        self.chat_actions = 0
+
+    def _ref(self, msg_id: str) -> str:
+        m = self.o.store.get_message(msg_id)
+        return f" → {msg_ref(m)}" if m else f" → {msg_id}"
+
+    def _send_error(self, what: str, e: Exception) -> None:
+        self.lines.append(("отправка", f"ОШИБКА · {what}: {type(e).__name__}: {e}"))
+
+    async def answer(self, reply_to: str, text: str) -> Message:
+        ref = self._ref(reply_to)
         try:
-            sent = None
-            if res.action == "answer":
-                sent = await self.chat.answer(res.reply_to, res.text)
-            elif res.action == "message":
-                sent = await self.chat.message(res.text)
-            elif res.action == "react":
-                await self.chat.react(res.reply_to, res.emoji)
-            if sent is not None:
-                self.store.add_message(sent)
-        except Exception as e:  # ошибка отправки: в лог, без повтора
-            clog.error("отправка", f"{type(e).__name__}: {e}")
+            sent = await self.o.chat.answer(reply_to, text)
+        except Exception as e:
+            self._send_error("answer", e)
+            raise
+        self.o.store.add_message(sent)
+        self.chat_actions += 1
+        self.lines += [("ответчик", f"answer{ref}"), ("ответчик", quote(text))]
+        return sent
 
-    async def _remember(self, res: ResponderResult, clog: CycleLog) -> None:
-        lines: list[str] = []
-        for op in res.remember:
-            try:
-                if op.op == "add":
-                    fact, dup = await asyncio.to_thread(self.ltm.add, op.text)
-                    lines.append(f"+ {quote(fact.text)}")
-                    if dup:
-                        lines.append(f"  похоже на уже известное: {quote(dup.text)} ({dup.id})")
-                elif op.op == "update":
-                    fact = await asyncio.to_thread(self.ltm.update, op.id, op.text)
-                    lines.append(f"~ {op.id} {quote(op.text)}" if fact else f"~ {op.id} не найден")
-                elif op.op == "delete":
-                    old = self.ltm.get(op.id)
-                    ok = await asyncio.to_thread(self.ltm.delete, op.id)
-                    lines.append(f"− {quote(old.text)}" if ok and old else f"− {op.id} не найден")
-            except Exception as e:
-                lines.append(f"ОШИБКА · {op.op}: {type(e).__name__}: {e}")
-        if lines:
-            clog.step("запомнить", *lines)
+    async def message(self, text: str) -> Message:
+        try:
+            sent = await self.o.chat.message(text)
+        except Exception as e:
+            self._send_error("message", e)
+            raise
+        self.o.store.add_message(sent)
+        self.chat_actions += 1
+        self.lines += [("ответчик", "message"), ("ответчик", quote(text))]
+        return sent
+
+    async def react(self, message_id: str, emoji: str) -> None:
+        try:
+            await self.o.chat.react(message_id, emoji)
+        except Exception as e:
+            self._send_error("react", e)
+            raise
+        self.chat_actions += 1
+        self.lines.append(("ответчик", f"react {emoji}{self._ref(message_id)}"))
+
+    async def remember_add(self, text: str) -> tuple[Fact, Fact | None]:
+        fact, dup = await self._mem("add", self.o.ltm.add, text)
+        self.lines.append(("запомнить", f"+ {quote(fact.text)}"))
+        if dup:
+            self.lines.append(("запомнить", f"  похоже на уже известное: {quote(dup.text)} ({dup.id})"))
+        return fact, dup
+
+    async def remember_update(self, id: str, text: str) -> Fact | None:
+        fact = await self._mem("update", self.o.ltm.update, id, text)
+        self.lines.append(("запомнить", f"~ {id} {quote(text)}" if fact else f"~ {id} не найден"))
+        return fact
+
+    async def remember_delete(self, id: str) -> bool:
+        old = self.o.ltm.get(id)
+        ok = await self._mem("delete", self.o.ltm.delete, id)
+        self.lines.append(("запомнить", f"− {quote(old.text)}" if ok and old else f"− {id} не найден"))
+        return ok
+
+    async def _mem(self, op: str, fn, *args):
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except Exception as e:
+            self.lines.append(("запомнить", f"ОШИБКА · {op}: {type(e).__name__}: {e}"))
+            raise
+
+    def note(self, text: str) -> None:
+        self.lines.append(("ответчик", f"поправка: {text}"))
+
+    def write(self, clog: CycleLog, failed: str | None = None) -> None:
+        """Строки подряд с одним шагом склеиваются под одно имя."""
+        lines = list(self.lines)
+        if failed is None and not self.chat_actions:
+            lines.insert(0, ("ответчик", "молчим"))
+        groups: list[tuple[str, list[str]]] = []
+        for step, line in lines:
+            if groups and groups[-1][0] == step:
+                groups[-1][1].append(line)
+            else:
+                groups.append((step, [line]))
+        for step, group in groups:
+            clog.step(step, *group)
+        if failed is not None:  # провал посреди цепочки: выполненное остаётся, ошибка отдельной строкой
+            clog.error("ответчик", failed + ("" if self.chat_actions else " · молчим"))
