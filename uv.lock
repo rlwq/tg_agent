@@ -1923,10 +1923,6 @@ dependencies = [
     { name = "numpy" },
     { name = "python-dotenv" },
     { name = "rank-bm25" },
-]
-
-[package.optional-dependencies]
-local-embeddings = [
     { name = "sentence-transformers" },
 ]
 
@@ -1943,9 +1939,8 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "rank-bm25", specifier = ">=0.2.2" },
-    { name = "sentence-transformers", marker = "extra == 'local-embeddings'", specifier = ">=3.0" },
+    { name = "sentence-transformers", specifier = ">=3.0" },
 ]
-provides-extras = ["local-embeddings"]
 
 [package.metadata.requires-dev]
 dev = [
