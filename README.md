@@ -33,6 +33,8 @@ cp .env.example .env   # вписать TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, C
 python3 -m tgbot
 ```
 
+`CHAT_ID` у группы отрицательный, у супергруппы начинается с `-100` (например `-1003332260962`). Узнать его можно в `https://api.telegram.org/bot<ТОКЕН>/getUpdates` после любого сообщения в группе, или из предупреждения в консоли бота: сообщения из чужого чата он логирует вместе с id.
+
 Боту в группе нужно выключить privacy mode у @BotFather (`/setprivacy` → Disable), иначе он видит только команды и упоминания.
 
 Модели настраиваются в `.env`: `RESPONDER_MODEL` (по умолчанию `claude-opus-5-5`) и `CHEAP_MODEL` для фильтра, агента-памяти и саммарайзера (по умолчанию `claude-haiku-5-5`). Эмбеддинги локальные (`sentence-transformers`, модель `EMBEDDINGS_MODEL`); `EMBEDDINGS=hash` запускает без модели, поиск тогда держится на BM25.

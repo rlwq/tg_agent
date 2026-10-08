@@ -12,6 +12,7 @@ from anthropic import AsyncAnthropic
 from dotenv import load_dotenv
 
 from .config import Settings
+from .cyclelog import msg_ref
 from .llm import AnthropicLLM
 from .memory.long_term import LongTermMemory, make_embedder
 from .memory.short_term import ShortTermMemory
@@ -57,7 +58,13 @@ async def main() -> None:
 
     store = Store(settings.data_dir / "bot.sqlite3")
     stm = ShortTermMemory(store, settings)
-    ltm = LongTermMemory(store, make_embedder(settings), settings)
+    embedder = make_embedder(settings)
+    if settings.embeddings != "hash":
+        # модель грузим сразу, а не посреди первого цикла: при первом запуске она скачивается
+        log.info(f"Загружаю модель эмбеддингов {settings.embeddings_model}…")
+        await asyncio.to_thread(embedder.embed, ["проверка"])
+        log.info("Модель эмбеддингов готова")
+    ltm = LongTermMemory(store, embedder, settings)
     llm = AnthropicLLM(AsyncAnthropic())
     chat = TelegramChat(bot, settings.chat_id, me.id, bot_name)
     orch = Orchestrator(settings, store, stm, ltm, llm, chat, bot_name, settings.data_dir / "logs")
@@ -68,10 +75,14 @@ async def main() -> None:
     @dp.message()
     async def on_message(tg: TgMessage) -> None:
         if tg.chat.id != settings.chat_id:
+            log.warning(f"Сообщение из чата {tg.chat.id} «{tg.chat.title or tg.chat.full_name}», "
+                        f"а слушаю {settings.chat_id}: игнорирую. Если это нужный чат, поправь CHAT_ID в .env")
             return
         m = to_message(tg, me.id)
         store.add_message(m)
-        triggers.on_message(m, is_ping(tg, me.id, me.username or ""))
+        ping = is_ping(tg, me.id, me.username or "")
+        log.info(f"← {msg_ref(m)}{' · пинг' if ping else ''}")
+        triggers.on_message(m, ping)
 
     log.info(f"Бот {bot_name} (@{me.username}) слушает чат {settings.chat_id}. "
              f"Ответчик: {settings.responder_model}, остальные: {settings.cheap_model}")
