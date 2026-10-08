@@ -126,11 +126,15 @@ class Orchestrator:
             clog.error("фильтр", e.reason + " · молчим")
             return clog.finish()
         passed = flt.decision == "pass"
-        clog.step(
-            "фильтр",
-            f"{'дальше' if passed else 'молчим'} · память: {'да' if flt.memory_flag else 'нет'}",
-            quote(flt.reason),
-        )
+        if not passed and not flt.memory_flag:
+            # skip занимает две строки: заголовок и фильтр с причиной
+            clog.step("фильтр", f"молчим · {quote(flt.reason)}")
+        else:
+            clog.step(
+                "фильтр",
+                f"{'дальше' if passed else 'молчим'} · память: {'да' if flt.memory_flag else 'нет'}",
+                quote(flt.reason),
+            )
 
         # 4. Агент-память (по флагу фильтра или страховке)
         safety = self.stm.safety_reason()
