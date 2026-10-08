@@ -30,12 +30,12 @@ LLM-бот, который живёт в одном чате друзей и о�
 Зависимости ставит [uv](https://docs.astral.sh/uv/) в локальный `.venv`, версии зафиксированы в `uv.lock`, Python берётся из `.python-version`.
 
 ```bash
-uv sync --extra local-embeddings   # без --extra, если EMBEDDINGS=hash
+uv sync
 cp .env.example .env               # вписать TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, CHAT_ID
 uv run python -m tgbot
 ```
 
-Без uv: `python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[local-embeddings]"`, потом `python -m tgbot`.
+Без uv: `python3 -m venv .venv && . .venv/bin/activate && pip install -e .`, потом `python -m tgbot`.
 
 `CHAT_ID` у группы отрицательный, у супергруппы начинается с `-100` (например `-1003332260962`). Узнать его можно в `https://api.telegram.org/bot<ТОКЕН>/getUpdates` после любого сообщения в группе, или из предупреждения в консоли бота: сообщения из чужого чата он логирует вместе с id.
 
