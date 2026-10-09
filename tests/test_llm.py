@@ -1,12 +1,14 @@
-"""Тесты вызова модели: повтор, StepFailed, разбор ответа SDK (без сети)."""
+"""Тесты вызова модели: повтор, StepFailed, стоимость, кеш, разбор ответа SDK (без сети)."""
 
+import json
+import math
 from types import SimpleNamespace
 
 import pytest
 
 from tests.fakes import FakeLLM
-from tgbot.llm import AnthropicLLM, InvalidOutput, parse_json, validate
-from tgbot.models import StepFailed
+from tgbot.llm import CACHE_READ, PRICES, AnthropicLLM, InvalidOutput, cost_usd, parse_json, validate
+from tgbot.models import LLMCall, StepFailed
 
 SCHEMA = {
     "type": "object",
@@ -77,7 +79,57 @@ async def test_exception_is_step_failed_without_retry():
     assert len(llm.calls) == 1
 
 
+
+
+async def test_prompt_parts_joined_for_log():
+    llm = FakeLLM({"filter": [GOOD]})
+    call = await llm.json("filter", "m", "sys", ["часть 1", "часть 2"], SCHEMA)
+    assert call.prompt == "часть 1\n\nчасть 2"
+    assert llm.calls[0]["parts"] == ["часть 1", "часть 2"]
+
+
+def test_parse_json_strips_code_fence():
+    assert parse_json('```json\n{"decision": "pass", "flag": true, "note": null, "items": []}\n```', SCHEMA)["flag"] is True
+
+
+# ---------- стоимость ----------
+
+
+def test_cost_usd():
+    # haiku: $0.10 / $0.50 за миллион, чтение кеша 0.1 входа, запись 1.25 входа
+    assert math.isclose(cost_usd("claude-haiku-5-5", 1000, 100, 2000, 400), (100 + 50 + 20 + 50) / 1e6)
+    # у opus своя доля чтения кеша
+    assert CACHE_READ["claude-opus-5-5"] == 0.05
+    assert math.isclose(cost_usd("claude-opus-5-5", 1000, 100, 10000), (4000 + 2000 + 2000) / 1e6)
+    assert cost_usd("claude-opus-5-5", 0, 0) == 0
+    assert cost_usd("неизвестная-модель", 1000, 100) is None
+    assert set(PRICES) >= {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"}
+
+
+def test_llmcall_tokens_sum_all_four():
+    c = LLMCall(step="s", model="m", system="", prompt="", raw="", parsed=None,
+                input_tokens=10, output_tokens=5, cache_read_tokens=100, cache_write_tokens=20)
+    assert c.tokens == 135
+    assert LLMCall(step="s", model="m", system="", prompt="", raw="", parsed=None).cost_usd is None
+
+
+async def test_fake_retry_sums_tokens_and_cost():
+    llm = FakeLLM({"filter": ["{bad json, very bad", GOOD]})
+    call = await llm.json("filter", "claude-haiku-5-5", "система", "промпт", SCHEMA)
+    first = len("система" + "промпт") // 4
+    assert call.input_tokens == 2 * first
+    assert call.output_tokens == len("{bad json, very bad") // 4 + len(json.dumps(GOOD)) // 4
+    assert math.isclose(call.cost_usd, cost_usd("claude-haiku-5-5", call.input_tokens, call.output_tokens))
+
+
+async def test_unknown_model_cost_is_none():
+    call = await FakeLLM({"filter": [GOOD]}).json("filter", "m", "s", "p", SCHEMA)
+    assert call.cost_usd is None
+
+
 # ---------- AnthropicLLM с заглушкой клиента ----------
+
+CACHE = {"type": "ephemeral"}
 
 
 class StubMessages:
@@ -97,200 +149,136 @@ def stub_client(*responses):
     return SimpleNamespace(messages=StubMessages(responses))
 
 
-def resp(text, stop_reason="end_turn", thinking=True, stop_details=None, inp=100, out=20):
+def resp(text, stop_reason="end_turn", thinking=True, stop_details=None, inp=100, out=20, read=5, write=None):
     content = []
     if thinking:
         content.append(SimpleNamespace(type="thinking", thinking="думаю…", signature="x"))
     if text is not None:
         content.append(SimpleNamespace(type="text", text=text))
-    usage = SimpleNamespace(input_tokens=inp, output_tokens=out, cache_read_input_tokens=5, cache_creation_input_tokens=None)
+    usage = SimpleNamespace(input_tokens=inp, output_tokens=out, cache_read_input_tokens=read,
+                            cache_creation_input_tokens=write)
     return SimpleNamespace(content=content, stop_reason=stop_reason, stop_details=stop_details, usage=usage)
 
 
-async def test_anthropic_parses_text_and_tokens():
-    import json
+OK = json.dumps(GOOD)
 
-    client = stub_client(resp(json.dumps(GOOD)))
+
+async def test_anthropic_request_shape_and_cache():
+    client = stub_client(resp(OK))
     llm = AnthropicLLM(client)
-    call = await llm.json("filter", "claude-haiku-5-5", "SYS", "PROMPT", SCHEMA, max_tokens=1234)
-    assert call.parsed == GOOD
-    assert call.input_tokens == 105 and call.output_tokens == 20
-    assert call.raw == json.dumps(GOOD)
+    call = await llm.json("filter", "claude-haiku-5-5", "SYS", ["ПАМЯТЬ", "ФАКТЫ", "НОВОЕ"], SCHEMA, max_tokens=1234)
+    assert call.parsed == GOOD and call.raw == OK  # thinking в ответ не попадает
+    assert call.prompt == "ПАМЯТЬ\n\nФАКТЫ\n\nНОВОЕ" and call.system == "SYS"
     kw = client.messages.kwargs[0]
     assert kw["model"] == "claude-haiku-5-5"
     assert kw["max_tokens"] == 1234
-    assert kw["system"] == "SYS"
-    assert kw["messages"] == [{"role": "user", "content": "PROMPT"}]
+    assert kw["system"] == [{"type": "text", "text": "SYS", "cache_control": CACHE}]
+    assert kw["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "ПАМЯТЬ", "cache_control": CACHE},
+        {"type": "text", "text": "ФАКТЫ", "cache_control": CACHE},
+        {"type": "text", "text": "НОВОЕ"},  # последняя часть меняется каждый раз, без кеша
+    ]}]
     assert kw["output_config"]["format"] == {"type": "json_schema", "schema": SCHEMA}
     assert kw["output_config"]["effort"] == "low"  # DEFAULT_EFFORT для filter
     assert "thinking" not in kw  # thinking не трогаем
 
 
-async def test_anthropic_effort_rules():
-    import json
+async def test_anthropic_string_prompt_not_cached():
+    client = stub_client(resp(OK))
+    await AnthropicLLM(client).json("memory", "claude-haiku-5-5", "SYS", "PROMPT", SCHEMA)
+    kw = client.messages.kwargs[0]
+    assert kw["messages"] == [{"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}]
+    assert kw["system"][0]["cache_control"] == CACHE  # system кешируется всегда
 
-    client = stub_client(resp(json.dumps(GOOD)), resp(json.dumps(GOOD)))
+
+async def test_anthropic_at_most_three_cached_parts():
+    client = stub_client(resp(OK))
+    await AnthropicLLM(client).json("memory", "m", "s", ["1", "2", "3", "4", "5"], SCHEMA)
+    content = client.messages.kwargs[0]["messages"][0]["content"]
+    assert ["cache_control" in b for b in content] == [True, True, True, False, False]
+
+
+async def test_anthropic_usage_tokens_and_cost():
+    client = stub_client(resp(OK, inp=100, out=20, read=5, write=None))
+    call = await AnthropicLLM(client).json("filter", "claude-haiku-5-5", "s", "p", SCHEMA)
+    assert (call.input_tokens, call.output_tokens, call.cache_read_tokens, call.cache_write_tokens) == (100, 20, 5, 0)
+    assert call.tokens == 125
+    assert math.isclose(call.cost_usd, cost_usd("claude-haiku-5-5", 100, 20, 5, 0))
+    client = stub_client(resp(OK, inp=10, out=3, read=0, write=2000))
+    call = await AnthropicLLM(client).json("responder", "claude-opus-5-5", "s", "p", SCHEMA)
+    assert call.cache_write_tokens == 2000
+    assert math.isclose(call.cost_usd, (10 * 4 + 3 * 20 + 2000 * 4 * 1.25) / 1e6)
+    # без usage — нули, а не ошибка
+    no_usage = SimpleNamespace(content=[SimpleNamespace(type="text", text=OK)], stop_reason="end_turn")
+    call = await AnthropicLLM(stub_client(no_usage)).json("filter", "m", "s", "p", SCHEMA)
+    assert call.tokens == 0 and call.cost_usd is None
+
+
+async def test_anthropic_effort_rules():
+    client = stub_client(*[resp(OK) for _ in range(5)])
     llm = AnthropicLLM(client)
     await llm.json("responder", "claude-opus-5-5", "s", "p", SCHEMA)
     assert "effort" not in client.messages.kwargs[0]["output_config"]  # дефолт модели
+    await llm.json("queries", "claude-haiku-5-5", "s", "p", SCHEMA)
+    assert client.messages.kwargs[1]["output_config"]["effort"] == "low"
     await llm.json("filter", "claude-haiku-4-5", "s", "p", SCHEMA)
-    assert "effort" not in client.messages.kwargs[1]["output_config"]  # старая модель без effort
+    assert "effort" not in client.messages.kwargs[2]["output_config"]  # старая модель без effort
+    # свой словарь effort заменяет дефолтный целиком
+    custom = AnthropicLLM(client, effort={"responder": "high"})
+    await custom.json("responder", "claude-opus-5-5", "s", "p", SCHEMA)
+    assert client.messages.kwargs[3]["output_config"]["effort"] == "high"
+    await custom.json("filter", "claude-haiku-5-5", "s", "p", SCHEMA)
+    assert "effort" not in client.messages.kwargs[4]["output_config"]
 
 
-async def test_anthropic_retry_sums_tokens():
-    import json
+async def test_anthropic_retry_sums_tokens_and_cost():
+    client = stub_client(resp("{bad", inp=10, out=1, read=100, write=50), resp(OK, inp=10, out=2, read=150, write=None))
+    call = await AnthropicLLM(client).json("memory", "claude-haiku-5-5", "s", "p", SCHEMA)
+    assert call.attempts == 2 and call.parsed == GOOD
+    assert call.input_tokens == 20 and call.output_tokens == 3
+    assert call.cache_read_tokens == 250 and call.cache_write_tokens == 50
+    assert math.isclose(call.cost_usd, cost_usd("claude-haiku-5-5", 10, 1, 100, 50) + cost_usd("claude-haiku-5-5", 10, 2, 150))
+    assert len(client.messages.kwargs) == 2
 
-    client = stub_client(resp("{bad", inp=10, out=1), resp(json.dumps(GOOD), inp=10, out=2))
-    call = await AnthropicLLM(client).json("memory", "m", "s", "p", SCHEMA)
-    assert call.attempts == 2
-    assert call.input_tokens == 30 and call.output_tokens == 3
+
+async def test_anthropic_invalid_json_twice_fails():
+    client = stub_client(resp("{bad"), resp("[]"), resp(OK))
+    with pytest.raises(StepFailed) as ei:
+        await AnthropicLLM(client).json("memory", "m", "s", "p", SCHEMA)
+    assert len(client.messages.kwargs) == 2  # ровно один повтор
+    assert [c.attempts for c in ei.value.calls] == [1, 2]
+    assert "невалидный JSON" in ei.value.calls[0].error
 
 
 async def test_anthropic_refusal_no_retry():
     details = SimpleNamespace(category="cyber", explanation="nope")
-    client = stub_client(resp("", stop_reason="refusal", stop_details=details), resp("{}"))
+    client = stub_client(resp("", stop_reason="refusal", stop_details=details), resp(OK))
     with pytest.raises(StepFailed) as ei:
-        await AnthropicLLM(client).json("responder", "m", "s", "p", SCHEMA)
-    assert "отказ модели" in ei.value.reason and "cyber" in ei.value.reason
+        await AnthropicLLM(client).json("responder", "claude-haiku-5-5", "s", "p", SCHEMA)
+    assert "отказ модели" in ei.value.reason and "cyber, nope" in ei.value.reason
     assert len(client.messages.kwargs) == 1
-    assert ei.value.calls[0].input_tokens == 105
+    c = ei.value.calls[0]
+    assert c.input_tokens == 100 and c.cache_read_tokens == 5 and c.cost_usd is not None  # токены отказа видны в логе
+    client = stub_client(resp("", stop_reason="refusal"))
+    with pytest.raises(StepFailed, match="без подробностей"):
+        await AnthropicLLM(client).json("responder", "m", "s", "p", SCHEMA)
 
 
-async def test_anthropic_max_tokens_retries_then_fails():
+async def test_anthropic_max_tokens_retries():
     client = stub_client(resp('{"decision"', stop_reason="max_tokens"), resp('{"de', stop_reason="max_tokens"))
     with pytest.raises(StepFailed, match="max_tokens"):
-        await AnthropicLLM(client).json("memory", "m", "s", "p", SCHEMA)
+        await AnthropicLLM(client).json("memory", "m", "s", "p", SCHEMA, max_tokens=50)
     assert len(client.messages.kwargs) == 2
+    # обрезанный ответ, даже если он случайно валидный JSON, повторяется
+    client = stub_client(resp(OK, stop_reason="max_tokens"), resp(OK))
+    call = await AnthropicLLM(client).json("memory", "m", "s", "p", SCHEMA)
+    assert call.attempts == 2 and call.parsed == GOOD
 
 
 async def test_anthropic_api_error():
     import anthropic
 
     client = stub_client(anthropic.APIConnectionError(request=None))
-    with pytest.raises(StepFailed, match="ошибка API"):
+    with pytest.raises(StepFailed, match="ошибка API") as ei:
         await AnthropicLLM(client).json("filter", "m", "s", "p", SCHEMA)
-
-
-# ---------- tools(): AnthropicLLM с заглушкой клиента ----------
-
-TOOL = {
-    "name": "shift_chat",
-    "description": "сдвиг",
-    "input_schema": {
-        "type": "object",
-        "properties": {"new_pinned_id": {"type": "string"}},
-        "required": ["new_pinned_id"],
-        "additionalProperties": False,
-    },
-}
-
-
-def tool_resp(*blocks, stop_reason="tool_use", stop_details=None, inp=100, out=20):
-    content = [SimpleNamespace(type="thinking", thinking="думаю…", signature="sig")]
-    for b in blocks:
-        if isinstance(b, str):
-            content.append(SimpleNamespace(type="text", text=b))
-        else:
-            name, data, id = b
-            content.append(SimpleNamespace(type="tool_use", id=id, name=name, input=data))
-    usage = SimpleNamespace(input_tokens=inp, output_tokens=out, cache_read_input_tokens=0, cache_creation_input_tokens=0)
-    return SimpleNamespace(content=content, stop_reason=stop_reason, stop_details=stop_details, usage=usage)
-
-
-MSGS = [{"role": "user", "content": "PROMPT"}]
-
-
-async def test_tools_parses_tool_use_and_keeps_thinking():
-    client = stub_client(tool_resp("сдвигаю", ("shift_chat", {"new_pinned_id": "5"}, "toolu_1")))
-    turn = await AnthropicLLM(client).tools("memory", "claude-opus-5-5", "SYS", MSGS, [TOOL], max_tokens=777)
-    assert [(t.id, t.name, t.input) for t in turn.tool_uses] == [("toolu_1", "shift_chat", {"new_pinned_id": "5"})]
-    assert turn.text == "сдвигаю"  # thinking в текст не попадает
-    assert turn.stop_reason == "tool_use"
-    assert [b.type for b in turn.content] == ["thinking", "text", "tool_use"]  # thinking сохранён
-    assert turn.content[0].signature == "sig"
-    assert turn.call.prompt == "PROMPT" and turn.call.system == "SYS"
-    assert '"thinking"' in turn.call.raw and "toolu_1" in turn.call.raw
-    assert turn.call.parsed["tool_uses"] == [{"name": "shift_chat", "input": {"new_pinned_id": "5"}}]
-    assert turn.call.input_tokens == 100 and turn.call.output_tokens == 20
-    kw = client.messages.kwargs[0]
-    assert kw["model"] == "claude-opus-5-5" and kw["max_tokens"] == 777 and kw["system"] == "SYS"
-    assert kw["messages"] == MSGS
-    assert kw["tools"] == [{**TOOL, "strict": True}]
-    assert "tool_choice" not in kw and "thinking" not in kw
-    assert "output_config" not in kw  # memory без записи в DEFAULT_EFFORT
-
-
-async def test_tools_effort_and_prompt_from_tool_results():
-    client = stub_client(tool_resp("готово", stop_reason="end_turn"))
-    msgs = MSGS + [
-        {"role": "assistant", "content": [{"type": "text", "text": "x"}]},
-        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ок"}]},
-    ]
-    turn = await AnthropicLLM(client, effort={"responder": "high"}).tools("responder", "claude-opus-5-5", "s", msgs, [TOOL])
-    assert turn.tool_uses == [] and turn.text == "готово" and turn.stop_reason == "end_turn"
-    assert client.messages.kwargs[0]["output_config"] == {"effort": "high"}
-    assert client.messages.kwargs[0]["max_tokens"] == 16000
-    assert "tool_result" in turn.call.prompt and "ок" in turn.call.prompt
-
-
-async def test_tools_refusal_no_retry():
-    details = SimpleNamespace(category="cyber", explanation="nope")
-    client = stub_client(tool_resp(stop_reason="refusal", stop_details=details), tool_resp())
-    with pytest.raises(StepFailed) as ei:
-        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
-    assert "отказ модели" in ei.value.reason and "cyber" in ei.value.reason
-    assert len(client.messages.kwargs) == 1
-
-
-async def test_tools_max_tokens_retry_then_ok_and_fail():
-    ok = ("shift_chat", {"new_pinned_id": "5"}, "toolu_2")
-    client = stub_client(tool_resp("…", stop_reason="max_tokens", inp=10, out=1), tool_resp(ok, inp=10, out=2))
-    turn = await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
-    assert turn.call.attempts == 2 and turn.call.input_tokens == 20 and turn.call.output_tokens == 3
-    client = stub_client(tool_resp(stop_reason="max_tokens"), tool_resp(stop_reason="max_tokens"), tool_resp(ok))
-    with pytest.raises(StepFailed, match="max_tokens"):
-        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
-    assert len(client.messages.kwargs) == 2
-
-
-async def test_tools_invalid_input_retry():
-    bad = ("shift_chat", {"new_pinned_id": 5}, "toolu_3")
-    unknown = ("drop_table", {}, "toolu_4")
-    good = ("shift_chat", {"new_pinned_id": "5"}, "toolu_5")
-    client = stub_client(tool_resp(bad), tool_resp(good))
-    turn = await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
-    assert turn.call.attempts == 2 and turn.tool_uses[0].id == "toolu_5"
-    client = stub_client(tool_resp(bad), tool_resp(unknown))
-    with pytest.raises(StepFailed) as ei:
-        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
-    assert "неизвестный тулл" in ei.value.reason
-    assert "не по схеме" in ei.value.calls[0].error
-    assert len(client.messages.kwargs) == 2
-
-
-async def test_tools_api_error():
-    import anthropic
-
-    client = stub_client(anthropic.APIConnectionError(request=None))
-    with pytest.raises(StepFailed, match="ошибка API"):
-        await AnthropicLLM(client).tools("memory", "m", "s", MSGS, [TOOL])
-
-
-# ---------- tools() на FakeLLM ----------
-
-
-async def test_fake_tools_turns_and_end():
-    llm = FakeLLM({"responder": [[("react", {"message_id": "1"}), ("answer", {"text": "да"})], "готово"]})
-    t1 = await llm.tools("responder", "m", "s", MSGS, [])
-    assert [(t.id, t.name) for t in t1.tool_uses] == [("tu_1", "react"), ("tu_2", "answer")]
-    msgs = MSGS + [
-        {"role": "assistant", "content": t1.content},
-        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "ок"}]},
-    ]
-    t2 = await llm.tools("responder", "m", "s", msgs, [])
-    assert t2.tool_uses == [] and t2.text == "готово"
-    assert llm.calls[1]["messages"][-1]["content"][0]["tool_use_id"] == "tu_1"
-    t3 = await llm.tools("responder", "m", "s", msgs, [])  # ходы кончились → конец без ошибки
-    assert t3.tool_uses == [] and t3.text == ""
-    with pytest.raises(StepFailed):
-        await FakeLLM({"responder": [RuntimeError("boom")]}).tools("responder", "m", "s", MSGS, [])
+    assert len(ei.value.calls) == 1

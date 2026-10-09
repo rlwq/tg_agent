@@ -108,25 +108,6 @@ class Store:
         ).fetchall()
         return [_msg(r) for r in reversed(rows)]
 
-    def messages_between(self, from_id: str | None, to_id: str) -> list[Message]:
-        """Полуинтервал [from_id, to_id); from_id None = с начала. Неизвестный id → []."""
-        to_pos = self.position(to_id)
-        from_pos = 0 if from_id is None else self.position(from_id)
-        if to_pos is None or from_pos is None:
-            return []
-        rows = self.db.execute(
-            f"SELECT {_MSG_COLS} FROM messages WHERE seq >= ? AND seq < ? ORDER BY seq",
-            (from_pos, to_pos),
-        ).fetchall()
-        return [_msg(r) for r in rows]
-
-    def participants(self) -> list[str]:
-        """Различные авторы-люди в порядке первого появления."""
-        rows = self.db.execute(
-            "SELECT author FROM messages WHERE is_bot = 0 GROUP BY author ORDER BY MIN(seq)"
-        ).fetchall()
-        return [r[0] for r in rows]
-
     # ── состояние ──
 
     def get_state(self, key: str, default: Any = None) -> Any:

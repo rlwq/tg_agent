@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from tgbot.agents.common import local
 from tgbot.models import LLMCall, Message, Trigger, TriggerKind
 
 NAME_WIDTH = 13  # ширина колонки имён шагов (с пробелом-разделителем)
@@ -47,6 +48,11 @@ def fmt_tokens(n: int) -> str:
     return f"{n / 1000:.1f}k"
 
 
+def fmt_cost(usd: float) -> str:
+    """0.0123 → $0.012, 0.00042 → $0.0004."""
+    return f"${usd:.3f}" if usd >= 0.001 else f"${usd:.4f}"
+
+
 def _plural_msgs(n: int) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return f"{n} сообщение"
@@ -57,8 +63,6 @@ def _plural_msgs(n: int) -> str:
 
 def describe_trigger(t: Trigger) -> str:
     """Триггер словами для заголовка блока."""
-    if t.kind == TriggerKind.PING:
-        return "пинг"
     if t.kind == TriggerKind.AFTER_SILENCE:
         if t.pause_s is None:
             return "первое сообщение после молчания"
@@ -99,7 +103,7 @@ class CycleLog:
         self._data: dict[str, Any] = {}
 
     def header(self) -> str:
-        hhmmss = self.trigger.at.astimezone().strftime("%H:%M:%S")
+        hhmmss = local(self.trigger.at).strftime("%H:%M:%S")
         return f"── {hhmmss} · цикл #{self.n} · триггер: {describe_trigger(self.trigger)} ──"
 
     def step(self, name: str, first: str, *more: str) -> None:
@@ -118,25 +122,34 @@ class CycleLog:
         self._data[key] = value
 
     @property
+    def elapsed(self) -> float:
+        return time.monotonic() - self._t0
+
+    @property
+    def all_calls(self) -> list[LLMCall]:
+        return list(self._calls)
+
+    @property
     def details_rel(self) -> str:
         return f"details/{self.n}.json"
 
     def finish(self, compact: bool = False) -> str:
         """Пишет блок в logger и readable.log, подробности в details/<n>.json. Возвращает блок.
 
-        compact=True (цикл со skip): без строки «итого», время дописывается в последнюю строку.
+        compact=True (цикл со skip): без строки «итого», время и стоимость дописываются в последнюю строку.
         """
         dur = time.monotonic() - self._t0
         tokens = sum(c.tokens for c in self._calls)
+        cost = sum(c.cost_usd or 0 for c in self._calls)
         lines = [self.header(), *self._lines]
         if compact:
             if len(lines) > 1:
-                lines[-1] += f" · {dur:.1f} с"
+                lines[-1] += f" · {dur:.1f} с · {fmt_cost(cost)}"
             else:
-                lines.append(f"{'итого':<{NAME_WIDTH - 1}} {dur:.1f} с")
+                lines.append(f"{'итого':<{NAME_WIDTH - 1}} {dur:.1f} с · {fmt_cost(cost)}")
         else:
             lines.append(
-                f"{'итого':<{NAME_WIDTH - 1}} {dur:.1f} с · {fmt_tokens(tokens)} токенов"
+                f"{'итого':<{NAME_WIDTH - 1}} {dur:.1f} с · {fmt_tokens(tokens)} токенов · {fmt_cost(cost)}"
                 f" · подробно: {self.details_rel}"
             )
         block = "\n".join(lines)
@@ -148,6 +161,7 @@ class CycleLog:
             "trigger_text": describe_trigger(self.trigger),
             "duration_s": round(dur, 3),
             "tokens": tokens,
+            "cost_usd": round(cost, 6),
             "readable": lines,
             "steps": [
                 {
@@ -155,7 +169,10 @@ class CycleLog:
                     "model": c.model,
                     "duration_s": round(c.duration_s, 3),
                     "input_tokens": c.input_tokens,
+                    "cache_read_tokens": c.cache_read_tokens,
+                    "cache_write_tokens": c.cache_write_tokens,
                     "output_tokens": c.output_tokens,
+                    "cost_usd": None if c.cost_usd is None else round(c.cost_usd, 6),
                     "attempts": c.attempts,
                     "error": c.error,
                     "system": c.system,

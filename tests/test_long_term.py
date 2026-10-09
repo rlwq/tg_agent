@@ -59,13 +59,41 @@ def test_search_respects_k_and_default():
 
 
 def test_add_duplicate_warning():
-    ltm = make()
+    ltm = make(duplicate_threshold=0.9)  # у фейковых эмбеддингов шкала своя: порог задаём явно
     fact, dup = ltm.add("Вова болеет за Спартака")
     assert dup is not None and dup.text == "Вова болеет за Спартак"
     assert fact.id != dup.id
     assert ltm.get(fact.id).text == "Вова болеет за Спартака"  # добавлен всё равно
     _, dup2 = ltm.add("Марина печёт торты по выходным")
     assert dup2 is None
+
+
+def test_upsert_replaces_near_duplicate():
+    ltm = make(duplicate_threshold=0.9)
+    fact, old = ltm.upsert("Вова болеет за Спартака")
+    assert old is not None and old.id == "f1" and old.text == "Вова болеет за Спартак"
+    assert fact.id == "f1" and fact.text == "Вова болеет за Спартака"
+    assert ltm.get("f1").text == "Вова болеет за Спартака"
+    assert len(ltm.store.all_facts()) == len(FACTS)  # не добавлен, а заменён
+    assert ltm.search("Спартака", k=1)[0].id == "f1"  # эмбеддинг тоже обновлён
+
+
+def test_upsert_adds_new_fact():
+    ltm = make()
+    fact, old = ltm.upsert("Марина печёт торты по выходным")
+    assert old is None and fact.id == f"f{len(FACTS) + 1}"
+    assert len(ltm.store.all_facts()) == len(FACTS) + 1
+    fact, old = make([]).upsert("первый факт")
+    assert old is None and fact.id == "f1"
+
+
+def test_upsert_threshold_from_settings():
+    ltm = make(duplicate_threshold=1.01)  # недостижимый порог: всегда новый факт
+    _, old = ltm.upsert("Вова болеет за Спартака")
+    assert old is None and len(ltm.store.all_facts()) == len(FACTS) + 1
+    ltm = make(["Вова болеет за Спартак"], duplicate_threshold=0.0)  # любой факт — дубль
+    fact, old = ltm.upsert("Тимур учится в МГУ")
+    assert old.text == "Вова болеет за Спартак" and fact.id == "f1" and fact.text == "Тимур учится в МГУ"
 
 
 def test_update_delete_get():
@@ -77,3 +105,13 @@ def test_update_delete_get():
     assert ltm.delete("f1") is True
     assert ltm.get("f1") is None
     assert ltm.delete("f1") is False
+
+
+def test_default_threshold_keeps_similar_but_different_facts():
+    # по умолчанию заменяется только почти тот же текст: похожий, но другой факт добавляется рядом
+    ltm = make()
+    fact, old = ltm.upsert("Вова болеет за Спартака")
+    assert old is None and fact.id != "f1"
+    assert ltm.get("f1").text == "Вова болеет за Спартак"
+    fact, old = ltm.upsert("Вова болеет за Спартак")  # тот же текст — замена, без дубля
+    assert old is not None and old.id == "f1"

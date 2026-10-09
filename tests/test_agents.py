@@ -1,84 +1,194 @@
-"""Тесты агентов: промпты собираются, правила кода применяются."""
+"""Тесты агентов: форматирование, фильтр, агент-запросы."""
 
 from datetime import UTC, datetime
 
 import pytest
 
 from tests.fakes import FakeLLM
-from tgbot.agents.common import format_messages, format_topics
+from tgbot.agents.common import (
+    day_month,
+    format_messages_by_day,
+    format_messages_plain,
+    local,
+    now_line,
+    weekday,
+)
+from tgbot.agents.filter import SCHEMA as FILTER_SCHEMA
 from tgbot.agents.filter import run_filter
-from tgbot.agents.summarizer import run_summarizer
-from tgbot.models import Fact, Message, StepFailed, SummaryResult, Topic, Trigger, TriggerKind
+from tgbot.agents.queries import SYSTEM as QUERIES_SYSTEM
+from tgbot.agents.queries import run_queries
+from tgbot.models import Message, StepFailed
 
 
-def msg(id, author, text, reply_to=None, is_bot=False, minute=0):
-    return Message(id=id, author=author, text=text, ts=datetime(2026, 10, 8, 18, minute, tzinfo=UTC), reply_to=reply_to, is_bot=is_bot)
+def msg(id, author, text, reply_to=None, is_bot=False, minute=0, day=8, hour=18):
+    ts = datetime(2026, 10, day, hour, minute, tzinfo=UTC)
+    return Message(id=id, author=author, text=text, ts=ts, reply_to=reply_to, is_bot=is_bot)
 
 
-NOW = datetime(2026, 10, 8, 18, 50, tzinfo=UTC)
 MSGS = [
     msg("120", "Тимур", "кто сегодня играет?", minute=40),
     msg("121", "Вова", "Спартак с ЦСКА", reply_to="120", minute=41),
-    msg("122", "Бот", "будет жарко", is_bot=True, minute=42),
-    msg("123", "Вова", "бот, кто выиграет?", minute=42),
+    msg("122", "Колобок", "будет жарко", is_bot=True, minute=42),
+    msg("123", "Вова", "бот, кто выиграет?", reply_to="122", minute=42),
 ]
-FACTS = [
-    Fact("f1", "Вова болеет за Спартак", NOW, NOW),
-    Fact("f2", "Тимур болеет за ЦСКА", NOW, NOW),
-]
-TOPICS = [Topic("Работа", "Тимур сменил работу", "07.10 10:00", "07.10 11:00")]
 
 
-def test_format_messages():
-    text = format_messages(MSGS)
-    lines = text.splitlines()
-    assert lines[0] == "[120] 18:40 Тимур: кто сегодня играет?"
-    assert lines[1] == "[121] 18:41 Вова → [120]: Спартак с ЦСКА"
-    assert lines[2] == "[122] 18:42 Бот (бот): будет жарко"
-    marked = format_messages(MSGS, new_ids={"123"}).splitlines()
-    assert marked[3].startswith("* [123]") and marked[0].startswith("  [120]")
-    assert "07.10" in format_topics(TOPICS)
-    assert format_messages([]) == "(сообщений нет)"
+# ---------- время ----------
+
+
+def test_time_helpers_utc():
+    d = datetime(2026, 10, 9, 15, 25, tzinfo=UTC)  # пятница
+    assert day_month(d) == "9 окт"
+    assert weekday(d) == "пт"
+    assert now_line(d) == "пт, 9 окт 15:25"
+    assert day_month(datetime(2026, 5, 1, tzinfo=UTC)) == "1 мая"
+    # время без пояса считается UTC
+    assert local(datetime(2026, 10, 9, 15, 25)) == d
+
+
+def test_time_helpers_in_chat_timezone(tz):
+    tz("Europe/Chisinau")  # UTC+3 летом-осенью
+    d = datetime(2026, 10, 9, 22, 30, tzinfo=UTC)
+    assert local(d).hour == 1
+    assert now_line(d) == "сб, 10 окт 01:30"  # в Кишинёве уже суббота
+    assert format_messages_plain([msg("1", "Вова", "ночь", hour=22, minute=30, day=9)]) == "01:30 Вова: ночь"
+
+
+def test_timezone_reset_after_fixture():
+    # предыдущий тест ставил Кишинёв, фикстура вернула UTC
+    assert now_line(datetime(2026, 10, 9, 22, 30, tzinfo=UTC)) == "пт, 9 окт 22:30"
+
+
+# ---------- format_messages_plain ----------
+
+
+def test_format_plain():
+    lines = format_messages_plain(MSGS).splitlines()
+    assert lines[0] == "18:40 Тимур: кто сегодня играет?"
+    assert lines[1] == "18:41 Вова: Спартак с ЦСКА → Тимур: кто сегодня играет?"
+    assert lines[2] == "18:42 Бот: будет жарко"  # бот всегда «Бот», а не своё имя
+    assert lines[3] == "18:42 Вова: бот, кто выиграет? → Бот: будет жарко"
+    assert "[" not in format_messages_plain(MSGS)  # без id
+    assert format_messages_plain([]) == "(сообщений нет)"
+
+
+def test_format_plain_reply_targets():
+    lone = msg("200", "Лёша", "ага", reply_to="1")
+    assert format_messages_plain([lone]) == "18:00 Лёша: ага → раннее сообщение"
+    long = msg("201", "Лёша", "помните как в прошлом году мы забыли уголь")
+    reply = msg("202", "Вова", "ещё бы", reply_to="201")
+    # исходное обрезается по словам до ~30 символов
+    assert format_messages_plain([long, reply]).endswith("→ Лёша: помните как в прошлом году мы...")
+    # исходное есть только в контексте
+    assert format_messages_plain([reply], context=[long]) == "18:00 Вова: ещё бы → Лёша: помните как в прошлом году мы..."
+    # короткое исходное не обрезается, перенос строки в исходном → пробел, в тексте → ⏎
+    two = msg("203", "Тимур", "да\nнет")
+    re2 = msg("204", "Вова", "так\nда или нет", reply_to="203")
+    assert format_messages_plain([re2], context=[two]) == "18:00 Вова: так ⏎ да или нет → Тимур: да нет"
+
+
+def test_format_plain_long_word_cut():
+    word = msg("1", "Лёша", "а" * 50)
+    reply = msg("2", "Вова", "что", reply_to="1")
+    assert format_messages_plain([reply], context=[word]).endswith("→ Лёша: " + "а" * 30 + "...")
+
+
+# ---------- format_messages_by_day ----------
+
+
+def test_format_by_day():
+    msgs = [
+        msg("118", "Тимур", "вчерашнее", day=7, hour=23, minute=50),
+        msg("120", "Тимур", "кто сегодня играет?", minute=40),
+        msg("121", "Вова", "Спартак\nс ЦСКА", reply_to="120", minute=41),
+        msg("122", "Колобок", "будет жарко", is_bot=True, minute=42),
+        msg("130", "Вова", "утро", day=9, hour=9, minute=5),
+    ]
+    assert format_messages_by_day(msgs).splitlines() == [
+        "— 7 окт —",
+        "[118] 23:50 Тимур: вчерашнее",
+        "— 8 окт —",
+        "[120] 18:40 Тимур: кто сегодня играет?",
+        "[121] 18:41 Вова → [120]: Спартак ⏎ с ЦСКА",
+        "[122] 18:42 Бот: будет жарко",
+        "— 9 окт —",
+        "[130] 09:05 Вова: утро",
+    ]
+    assert format_messages_by_day([]) == "(сообщений нет)"
+
+
+def test_format_by_day_uses_chat_timezone(tz):
+    tz("Europe/Chisinau")
+    msgs = [msg("1", "Вова", "поздно", day=8, hour=20, minute=30), msg("2", "Тимур", "ещё позже", day=8, hour=21, minute=5)]
+    # 20:30 UTC = 23:30 8 окт, 21:05 UTC = 00:05 9 окт по Кишинёву
+    assert format_messages_by_day(msgs).splitlines() == [
+        "— 8 окт —", "[1] 23:30 Вова: поздно", "— 9 окт —", "[2] 00:05 Тимур: ещё позже",
+    ]
 
 
 # ---------- фильтр ----------
 
 
-async def test_filter_pass():
-    llm = FakeLLM({"filter": [{"decision": "pass", "memory_flag": True, "reason": "Вова спросил бота"}]}, strict=True)
-    trig = Trigger(TriggerKind.PING, NOW, chain_start_id="123")
-    res, call = await run_filter(llm, "cheap", trig, TOPICS, MSGS, {"123"}, "Бот", ["Вова", "Тимур"])
-    assert res.decision == "pass" and res.memory_flag is True and res.reason == "Вова спросил бота"
-    prompt = llm.calls[0]["prompt"]
-    assert "ping" in prompt and "* [123]" in prompt and "Работа" in prompt and "Вова, Тимур" in prompt
-    assert call.step == "filter"
+async def test_filter_pass_and_prompt():
+    llm = FakeLLM({"filter": [{"decision": "pass"}]}, strict=True)
+    res, call = await run_filter(llm, "cheap", MSGS, {"123"})
+    assert res.decision == "pass"
+    assert call.step == "filter" and call.model == "cheap"
+    c = llm.calls[0]
+    assert c["schema"] == FILTER_SCHEMA and list(FILTER_SCHEMA["properties"]) == ["decision"]
+    prompt = c["prompt"]
+    assert "[" not in prompt  # без id
+    assert prompt.startswith("Текущий разговор (формат «что ответил → кому ответил»):\n")
+    assert "Сводка" not in prompt and "Колобок" not in prompt  # ни сводки, ни имени бота
+    current, new = prompt.split("\n\nНеобработанные сообщения:\n")
+    assert "18:42 Бот: будет жарко" in current and MSGS[3].text not in current
+    # исходное сообщение ищется и среди обработанных
+    assert new == "18:42 Вова: бот, кто выиграет? → Бот: будет жарко"
+    assert "Колобок" not in c["system"]
+
+
+async def test_filter_skip_and_garbage_decision():
+    llm = FakeLLM({"filter": [{"decision": "skip"}, {"decision": "может быть"}]})
+    res, _ = await run_filter(llm, "cheap", MSGS, set())
+    assert res.decision == "skip"
+    res, _ = await run_filter(llm, "cheap", MSGS, set())
+    assert res.decision == "skip"  # непонятный ответ (без strict) = молчим
+    assert "(сообщений нет)" in llm.calls[0]["prompt"].split("Необработанные сообщения:\n")[1]
 
 
 async def test_filter_broken_json_twice_fails():
     llm = FakeLLM({"filter": ["{oops", "still bad"]})
     with pytest.raises(StepFailed):
-        await run_filter(llm, "cheap", Trigger(TriggerKind.BURST_N, NOW), [], MSGS, set(), "Бот", [])
+        await run_filter(llm, "cheap", MSGS, set())
+    assert len(llm.calls) == 2
 
 
-# ---------- саммарайзер ----------
+# ---------- агент-запросы ----------
 
 
-async def test_summarizer_filters_facts_and_keys():
-    answer = {
-        "situation": "Спорят о матче",
-        "relevant_topics": ["Матч", ""],
-        "relevant_facts": [
-            {"id": "f1", "text": "Вова фанат Спартака (переврано)"},
-            {"id": "f99", "text": "выдуманный факт"},
-            {"id": "f1", "text": "повтор"},
-        ],
-        "key_messages": ["123", "999", "123", "121"],
-    }
-    llm = FakeLLM({"summarizer": [answer]}, strict=True)
-    res, _ = await run_summarizer(llm, "cheap", TOPICS, MSGS, FACTS, "Вова спросил бота", "Бот")
-    assert [f.id for f in res.relevant_facts] == ["f1"]
-    assert res.relevant_facts[0].text == "Вова болеет за Спартак"  # дословно из найденных
-    assert res.key_messages == ["123", "121"]
-    assert res.relevant_topics == ["Матч"]
-    assert "[f2] Тимур болеет за ЦСКА" in llm.calls[0]["prompt"]
-    assert "Вова спросил бота" in llm.calls[0]["prompt"]
+async def test_queries_cleanup():
+    answer = {"queries": ["  университет, где учится Тимур ", "Вова", "", "Вова", 5, None, "   ", "Колобок"]}
+    llm = FakeLLM({"queries": [answer]})
+    queries, call = await run_queries(llm, "cheap", MSGS, {"123"}, limit=8)
+    assert queries == ["университет, где учится Тимур", "Вова", "Колобок"]
+    assert call.step == "queries"
+    c = llm.calls[0]
+    assert c["system"] == QUERIES_SYSTEM.format(limit=8)
+    assert "до 8 запросов" in c["system"]
+    current, new = c["prompt"].split("\n\nНеобработанные сообщения:\n")
+    assert current.startswith("Текущий разговор")
+    assert new == "18:42 Вова: бот, кто выиграет? → Бот: будет жарко"
+
+
+async def test_queries_limit_and_empty():
+    llm = FakeLLM({"queries": [{"queries": ["а", "б", "в", "а", "г"]}, {"queries": []}, {}]})
+    queries, _ = await run_queries(llm, "cheap", MSGS, set(), limit=3)
+    assert queries == ["а", "б", "в"]
+    assert (await run_queries(llm, "cheap", MSGS, set(), limit=3))[0] == []
+    assert (await run_queries(llm, "cheap", MSGS, set(), limit=3))[0] == []  # без поля queries
+
+
+async def test_queries_strict_schema_fails():
+    llm = FakeLLM({"queries": [{"queries": "Вова"}, {"queries": [1]}]}, strict=True)
+    with pytest.raises(StepFailed):
+        await run_queries(llm, "cheap", MSGS, set(), limit=3)

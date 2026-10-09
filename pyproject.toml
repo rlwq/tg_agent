@@ -10,6 +10,7 @@ dependencies = [
     "rank-bm25>=0.2.2",
     "numpy>=1.26",
     "sentence-transformers>=3.0",
+    "textual>=8.2.8",
 ]
 
 [dependency-groups]

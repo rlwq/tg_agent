@@ -25,7 +25,7 @@ class TriggerEngine:
         self._timer: asyncio.TimerHandle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
-    def on_message(self, m: Message, is_ping: bool) -> None:
+    def on_message(self, m: Message) -> None:
         """Вызывать из asyncio-цикла на каждое новое сообщение чата."""
         if m.is_bot:
             return
@@ -36,9 +36,7 @@ class TriggerEngine:
         self._chain.append(m.id)
         self._cancel_timer()
 
-        if is_ping:
-            self._fire(TriggerKind.PING)
-        elif silence is None or silence >= self.settings.silence_s:
+        if silence is None or silence >= self.settings.silence_s:
             self._fire(TriggerKind.AFTER_SILENCE, pause_s=silence)
         elif len(self._chain) >= self.settings.burst_n:
             self._fire(TriggerKind.BURST_N)

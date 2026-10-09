@@ -9,7 +9,6 @@ from typing import Any, Literal
 
 
 class TriggerKind(StrEnum):
-    PING = "ping"
     AFTER_SILENCE = "after_silence"
     BURST_PAUSE = "burst_pause"
     BURST_N = "burst_n"
@@ -38,14 +37,6 @@ class Message:
 
 
 @dataclass
-class Topic:
-    title: str
-    who_said_what: str
-    from_ts: str
-    to_ts: str
-
-
-@dataclass
 class Fact:
     id: str
     text: str
@@ -56,22 +47,12 @@ class Fact:
 @dataclass
 class FilterResult:
     decision: Literal["pass", "skip"]
-    memory_flag: bool
-    reason: str
 
 
 @dataclass
 class MemoryResult:
     new_pinned_id: str
-    summary: list[Topic]
-
-
-@dataclass
-class SummaryResult:
-    situation: str
-    relevant_topics: list[str]
-    relevant_facts: list[Fact]  # только из найденных, с исходными id
-    key_messages: list[str]  # id сообщений
+    summary: str  # новый текст памяти о чате целиком
 
 
 @dataclass
@@ -84,15 +65,18 @@ class LLMCall:
     prompt: str
     raw: str
     parsed: dict[str, Any] | None
-    input_tokens: int = 0
+    input_tokens: int = 0  # вход без кеша
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float | None = None  # None, если цены модели нет в таблице (llm.PRICES)
     duration_s: float = 0.0
     attempts: int = 1
     error: str | None = None
 
     @property
     def tokens(self) -> int:
-        return self.input_tokens + self.output_tokens
+        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens + self.output_tokens
 
 
 class StepFailed(Exception):

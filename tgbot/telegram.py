@@ -45,20 +45,6 @@ def to_message(tg: TgMessage, bot_id: int) -> Message:
     )
 
 
-def is_ping(tg: TgMessage, bot_id: int, bot_username: str) -> bool:
-    """Пинг: упоминание @бота или ответ на сообщение бота."""
-    reply = tg.reply_to_message
-    if reply and reply.from_user and reply.from_user.id == bot_id:
-        return True
-    text = tg.text or tg.caption or ""
-    for e in (tg.entities or tg.caption_entities or []):
-        if e.type == "mention" and text[e.offset : e.offset + e.length].lower() == f"@{bot_username.lower()}":
-            return True
-        if e.type == "text_mention" and e.user and e.user.id == bot_id:
-            return True
-    return False
-
-
 class TelegramChat:
     """Реализация ChatPort для оркестратора."""
 

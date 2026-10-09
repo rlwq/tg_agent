@@ -129,6 +129,19 @@ class LongTermMemory:
                 dup = items[best][0]
         return self.store.add_fact(text, emb), dup
 
+    def upsert(self, text: str) -> tuple[Fact, Fact | None]:
+        """Добавляет факт, а если очень похожий уже есть (косинус ≥ порога), заменяет его текст.
+        Второй элемент — прежняя версия заменённого факта или None."""
+        emb = self.embedder.embed([text], kind="passage")[0]
+        items = self.store.all_facts()
+        if items:
+            cos = np.array([e for _, e in items], dtype=np.float64) @ np.array(emb, dtype=np.float64)
+            best = int(np.argmax(cos))
+            if cos[best] >= self.settings.duplicate_threshold:
+                old = items[best][0]
+                return self.store.update_fact(old.id, text, emb), old
+        return self.store.add_fact(text, emb), None
+
     def update(self, id: str, text: str) -> Fact | None:
         emb = self.embedder.embed([text], kind="passage")[0]
         return self.store.update_fact(id, text, emb)

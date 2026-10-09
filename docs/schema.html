@@ -3,89 +3,147 @@
 <head>
 <meta charset="utf-8">
 <title>Пайплайн бота</title>
-
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&amp;family=IBM+Plex+Mono:wght@500&amp;display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; background: #ffffff; }
+  svg { display: block; font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+  .h { font-size: 15px; font-weight: 600; fill: #1d2230; text-anchor: middle; }
+  .t { font-size: 13px; fill: #5b6170; text-anchor: middle; }
+  .lbl { font-size: 12px; font-weight: 600; fill: #5b6170; }
+  .lbl-o { font-size: 12px; font-weight: 600; fill: #b07810; }
+  .lbl-g { font-size: 12px; font-weight: 600; fill: #2a8a80; }
+  .leg { font-size: 12px; fill: #5b6170; }
+  .mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 14px; font-weight: 500; fill: #1d2230; text-anchor: middle; }
+  .agent { fill: #e6efff; stroke: #3b6fd8; stroke-width: 2; }
+  .code { fill: #fff4e0; stroke: #c98a1b; stroke-width: 2; }
+  .store { fill: #f4f5f7; stroke: #5b6170; stroke-width: 2; }
+  .ltm { fill: #f6e1e8; stroke: #7a1f3d; stroke-width: 2; }
+  .act { fill: #e3f5f2; stroke: #2a8a80; stroke-width: 2; }
+  .group { fill: #f8f9fb; stroke: #5b6170; stroke-width: 2; stroke-dasharray: 8 6; }
+  .flow { fill: none; stroke: #5b6170; stroke-width: 2; marker-end: url(#a-grey); }
+  .line { fill: none; stroke: #5b6170; stroke-width: 2; }
+  .both { fill: none; stroke: #5b6170; stroke-width: 2; marker-start: url(#a-grey); marker-end: url(#a-grey); }
+  .fire { fill: none; stroke: #c98a1b; stroke-width: 2; stroke-dasharray: 6 6; marker-end: url(#a-orange); }
+  .keep { fill: none; stroke: #2a8a80; stroke-width: 2; marker-end: url(#a-teal); }
+</style>
 </head>
 <body>
+<svg width="1220" height="940" viewBox="0 0 1220 940" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#5b6170"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#c98a1b"/></marker>
+    <marker id="a-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#2a8a80"/></marker>
+  </defs>
 
+  <text x="40" y="76" style="font-size: 26px; font-weight: 600; fill: #1d2230">Пайплайн бота</text>
 
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&amp;display=swap" rel="stylesheet">
-<style>
-body{margin:0}
-a{color:#3b6fd8}a:hover{color:#2a50a0}
-</style>
+  <!-- Агент-ответчик -->
+  <rect x="870" y="150" width="240" height="100" rx="12" class="agent"/>
+  <text x="990" y="188" class="h">Агент-ответчик</text>
+  <text x="990" y="212" class="t">«мозг»: отвечает, реагирует или</text>
+  <text x="990" y="232" class="t">молчит, запоминает факты</text>
 
-<div style="position: relative; width: 1210px; height: 960px; background: #ffffff; font-family: 'IBM Plex Sans', system-ui, sans-serif; color: #1d2230">
+  <!-- действия -->
+  <path d="M990 250 L990 280" class="line"/>
+  <path d="M910 280 L1094 280" class="line"/>
+  <path d="M910 280 L910 308" class="flow"/>
+  <path d="M1002 280 L1002 308" class="flow"/>
+  <path d="M1094 280 L1094 308" class="flow"/>
+  <rect x="870" y="310" width="80" height="48" rx="10" class="act"/><text x="910" y="339" class="mono">answer</text>
+  <rect x="962" y="310" width="80" height="48" rx="10" class="act"/><text x="1002" y="339" class="mono">message</text>
+  <rect x="1054" y="310" width="80" height="48" rx="10" class="act"/><text x="1094" y="339" class="mono">react</text>
+  <text x="1002" y="384" class="leg" text-anchor="middle">уходят в чат; можно молчать</text>
 
-<div style="position: absolute; left: 64px; top: 370px; width: 380px; height: 250px; box-sizing: border-box; border: 2px dashed #5b6170; border-radius: 14px; background: #f8f9fb"></div>
-<div style="position: absolute; left: 80px; top: 378px; font-size: 14px; line-height: 20px; font-weight: 600">Кратковременная память чата</div>
+  <!-- Долгая память -->
+  <rect x="420" y="380" width="410" height="180" rx="14" class="group"/>
+  <text x="436" y="402" style="font-size: 14px; font-weight: 600; fill: #7a1f3d">Долгая память</text>
 
-<svg width="8" height="59" viewBox="0 0 8 59" preserveAspectRatio="none" style="position: absolute; left: 620px; top: 671px; width: 8px; height: 59px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-1" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 59 L 4 4" marker-end="url(#dc-arrow-head-filled-1)"></path></svg>
-<svg width="79" height="8" viewBox="0 0 79 8" preserveAspectRatio="none" style="position: absolute; left: 445px; top: 571px; width: 79px; height: 8px; overflow: visible; fill: none; stroke: #c98a1b; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 6 6"><defs><marker id="dc-arrow-head-filled-2" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#c98a1b" stroke="none" style="stroke: none; fill: #c98a1b; fill: context-stroke"></path></marker></defs><path d="M 79 4 L 4 4" marker-end="url(#dc-arrow-head-filled-2)"></path></svg>
-<svg width="79" height="8" viewBox="0 0 79 8" preserveAspectRatio="none" style="position: absolute; left: 444px; top: 601px; width: 79px; height: 8px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-3" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 0 4 L 75 4" marker-end="url(#dc-arrow-head-filled-3)"></path></svg>
-<svg width="8" height="49" viewBox="0 0 8 49" preserveAspectRatio="none" style="position: absolute; left: 620px; top: 511px; width: 8px; height: 49px; overflow: visible; fill: none; stroke: #c98a1b; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 6 6"><defs><marker id="dc-arrow-head-filled-4" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#c98a1b" stroke="none" style="stroke: none; fill: #c98a1b; fill: context-stroke"></path></marker></defs><path d="M 4 49 L 4 4" marker-end="url(#dc-arrow-head-filled-4)"></path></svg>
-<svg width="8" height="59" viewBox="0 0 8 59" preserveAspectRatio="none" style="position: absolute; left: 250px; top: 621px; width: 8px; height: 59px; overflow: visible; fill: none; stroke: #c98a1b; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 6 6"><defs><marker id="dc-arrow-head-filled-5" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#c98a1b" stroke="none" style="stroke: none; fill: #c98a1b; fill: context-stroke"></path></marker></defs><path d="M 4 59 L 4 4" marker-end="url(#dc-arrow-head-filled-5)"></path></svg>
-<svg width="8" height="19" viewBox="0 0 8 19" preserveAspectRatio="none" style="position: absolute; left: 160px; top: 480px; width: 8px; height: 19px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-6" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker><marker id="dc-arrow-head-filled-q8dua5" orient="auto-start-reverse" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 4 L 4 15" marker-end="url(#dc-arrow-head-filled-6)" marker-start="url(#dc-arrow-head-filled-q8dua5)"></path></svg>
-<svg width="8" height="19" viewBox="0 0 8 19" preserveAspectRatio="none" style="position: absolute; left: 340px; top: 480px; width: 8px; height: 19px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-7" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker><marker id="dc-arrow-head-filled-09eryd" orient="auto-start-reverse" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 4 L 4 15" marker-end="url(#dc-arrow-head-filled-7)" marker-start="url(#dc-arrow-head-filled-09eryd)"></path></svg>
-<svg width="59" height="8" viewBox="0 0 59 8" preserveAspectRatio="none" style="position: absolute; left: 444px; top: 451px; width: 59px; height: 8px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-8" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 0 4 L 55 4" marker-end="url(#dc-arrow-head-filled-8)"></path></svg>
-<svg width="30" height="8" viewBox="0 0 30 8" preserveAspectRatio="none" style="position: absolute; left: 444px; top: 386px; width: 30px; height: 8px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><path d="M 0 4 L 30 4"></path></svg>
-<svg width="8" height="195" viewBox="0 0 8 195" preserveAspectRatio="none" style="position: absolute; left: 470px; top: 195px; width: 8px; height: 195px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><path d="M 4 195 L 4 0"></path></svg>
-<svg width="29" height="8" viewBox="0 0 29 8" preserveAspectRatio="none" style="position: absolute; left: 474px; top: 191px; width: 29px; height: 8px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-9" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 0 4 L 25 4" marker-end="url(#dc-arrow-head-filled-9)"></path></svg>
-<svg width="8" height="129" viewBox="0 0 8 129" preserveAspectRatio="none" style="position: absolute; left: 650px; top: 270px; width: 8px; height: 129px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-10" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 0 L 4 125" marker-end="url(#dc-arrow-head-filled-10)"></path></svg>
-<svg width="99" height="8" viewBox="0 0 99 8" preserveAspectRatio="none" style="position: absolute; left: 744px; top: 451px; width: 99px; height: 8px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-11" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 0 4 L 95 4" marker-end="url(#dc-arrow-head-filled-11)"></path></svg>
-<svg width="8" height="205" viewBox="0 0 8 205" preserveAspectRatio="none" style="position: absolute; left: 960px; top: 195px; width: 8px; height: 205px; overflow: visible; fill: none; stroke: #2a8a80; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><path d="M 4 205 L 4 0"></path></svg>
-<svg width="159" height="8" viewBox="0 0 159 8" preserveAspectRatio="none" style="position: absolute; left: 805px; top: 191px; width: 159px; height: 8px; overflow: visible; fill: none; stroke: #2a8a80; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-12" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#2a8a80" stroke="none" style="stroke: none; fill: #2a8a80; fill: context-stroke"></path></marker></defs><path d="M 159 4 L 4 4" marker-end="url(#dc-arrow-head-filled-12)"></path></svg>
-<svg width="8" height="45" viewBox="0 0 8 45" preserveAspectRatio="none" style="position: absolute; left: 960px; top: 510px; width: 8px; height: 45px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><path d="M 4 0 L 4 45"></path></svg>
-<svg width="276" height="8" viewBox="0 0 276 8" preserveAspectRatio="none" style="position: absolute; left: 826px; top: 551px; width: 276px; height: 8px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><path d="M 0 4 L 276 4"></path></svg>
-<svg width="8" height="44" viewBox="0 0 8 44" preserveAspectRatio="none" style="position: absolute; left: 822px; top: 555px; width: 8px; height: 44px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-13" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 0 L 4 40" marker-end="url(#dc-arrow-head-filled-13)"></path></svg>
-<svg width="8" height="44" viewBox="0 0 8 44" preserveAspectRatio="none" style="position: absolute; left: 914px; top: 555px; width: 8px; height: 44px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-14" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 0 L 4 40" marker-end="url(#dc-arrow-head-filled-14)"></path></svg>
-<svg width="8" height="44" viewBox="0 0 8 44" preserveAspectRatio="none" style="position: absolute; left: 1006px; top: 555px; width: 8px; height: 44px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-15" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 0 L 4 40" marker-end="url(#dc-arrow-head-filled-15)"></path></svg>
-<svg width="8" height="44" viewBox="0 0 8 44" preserveAspectRatio="none" style="position: absolute; left: 1098px; top: 555px; width: 8px; height: 44px; overflow: visible; fill: none; stroke: #5b6170; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"><defs><marker id="dc-arrow-head-filled-16" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#5b6170" stroke="none" style="stroke: none; fill: #5b6170; fill: context-stroke"></path></marker></defs><path d="M 4 0 L 4 40" marker-end="url(#dc-arrow-head-filled-16)"></path></svg>
+  <rect x="436" y="418" width="178" height="124" rx="12" class="agent"/>
+  <text x="525" y="446" class="h">Агент-долгая-</text>
+  <text x="525" y="464" class="h">память</text>
+  <text x="525" y="488" class="t">составляет запросы:</text>
+  <text x="525" y="506" class="t">имена, клички, отсылки;</text>
+  <text x="525" y="524" class="t">ищет факты</text>
 
-<div style="position: absolute; left: 64px; top: 56px; font-size: 28px; line-height: 36px; font-weight: 600">Пайплайн бота</div>
+  <rect x="648" y="418" width="166" height="124" rx="12" class="ltm"/>
+  <text x="731" y="446" class="h" style="fill: #7a1f3d">Факты</text>
+  <text x="731" y="470" class="t">о людях и чате;</text>
+  <text x="731" y="488" class="t">поиск по смыслу</text>
+  <text x="731" y="506" class="t">(эмбеддинги) + BM25</text>
+  <path d="M646 480 L617 480" class="flow"/>
 
-<div style="position: absolute; left: 444px; top: 730px; width: 360px; height: 150px; box-sizing: border-box; padding: 16px; display: flex; align-items: center; justify-content: flex-start; text-align: left; background: #fff4e0; border: 2px solid #c98a1b; border-radius: 10px; font-size: 14px; line-height: 22px"><span><b>Триггеры</b><br>• пинг бота<br>• сообщение после долгого молчания<br>• пауза после цепочки<br>• каждые N сообщений в цепочке</span></div>
+  <path d="M624 380 L624 230 L868 230" class="flow"/>
+  <text x="634" y="320" class="lbl">найденные факты</text>
 
-<div style="position: absolute; left: 184px; top: 120px; width: 240px; height: 150px; box-sizing: border-box; padding: 16px; display: flex; align-items: center; justify-content: flex-start; text-align: left; background: #ffffff; border: 1px solid #d6d9e0; border-radius: 10px; font-size: 13px; line-height: 22px; color: #5b6170"><span><span style="display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: #e6efff; border: 2px solid #3b6fd8"></span> агенты (LLM)<br><span style="display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: #fff4e0; border: 2px solid #c98a1b"></span> код (без LLM)<br><span style="display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: #e3f5f2; border: 2px solid #2a8a80"></span> действия<br><span style="display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: #f6e1e8; border: 2px solid #7a1f3d"></span> долгая память<br><span style="color: #c98a1b">- - →</span> триггерит</span></div>
+  <!-- ответчик записывает факты -->
+  <path d="M1110 200 L1170 200 L1170 500 L812 500" class="keep"/>
+  <text x="990" y="492" class="lbl-g" text-anchor="middle">запомнить, исправить, удалить</text>
 
-<div style="position: absolute; left: 504px; top: 120px; width: 300px; height: 150px; box-sizing: border-box; padding: 12px; display: flex; align-items: center; justify-content: center; text-align: center; background: #f6e1e8; border: 2px solid #7a1f3d; border-radius: 12px; font-size: 14px; line-height: 22px; color: #5b6170"><span><b style="color: #8c2346; font-size: 16px">Долгая память</b><br>хранит факты о людях и чате,<br>находит нужные по смыслу<br>(модель эмбеддингов)</span></div>
+  <!-- Кратковременная память чата -->
+  <rect x="40" y="380" width="340" height="264" rx="14" class="group"/>
+  <text x="56" y="402" style="font-size: 14px; font-weight: 600; fill: #1d2230">Кратковременная память чата</text>
 
-<div style="position: absolute; left: 524px; top: 560px; width: 200px; height: 110px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e6efff; border: 2px solid #3b6fd8; border-radius: 10px; font-size: 14px; line-height: 22px"><span><b style="font-size: 16px">Агент-фильтр</b><br>решает, есть ли повод ответить или что запомнить</span></div>
+  <rect x="56" y="416" width="308" height="84" rx="12" class="agent"/>
+  <text x="210" y="444" class="h">Агент-память</text>
+  <text x="210" y="466" class="t">сокращает текущий разговор,</text>
+  <text x="210" y="486" class="t">переписывает память о чате</text>
 
-<div style="position: absolute; left: 84px; top: 410px; width: 340px; height: 70px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e6efff; border: 2px solid #3b6fd8; border-radius: 10px; font-size: 13px; line-height: 20px; color: #5b6170"><span><b style="font-size: 15px; color: #1d2230">Агент-память</b><br>сдвигает границу разговора, обновляет сводку</span></div>
+  <rect x="56" y="530" width="146" height="98" rx="12" class="store"/>
+  <text x="129" y="556" class="h">Текущий</text>
+  <text x="129" y="574" class="h">разговор</text>
+  <text x="129" y="598" class="t">свежие сообщения</text>
+  <text x="129" y="616" class="t">дословно</text>
 
-<div style="position: absolute; left: 84px; top: 500px; width: 160px; height: 100px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #f4f5f7; border: 2px solid #5b6170; border-radius: 10px; font-size: 13px; line-height: 20px; color: #5b6170"><span><b style="font-size: 15px; color: #1d2230">Набор текущих сообщений</b><br>свежий разговор</span></div>
+  <rect x="218" y="530" width="146" height="98" rx="12" class="store"/>
+  <text x="291" y="556" class="h">Память</text>
+  <text x="291" y="574" class="h">о чате</text>
+  <text x="291" y="598" class="t">один текст,</text>
+  <text x="291" y="616" class="t">старое забывается</text>
 
-<div style="position: absolute; left: 264px; top: 500px; width: 160px; height: 100px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #f4f5f7; border: 2px solid #5b6170; border-radius: 10px; font-size: 13px; line-height: 20px; color: #5b6170"><span><b style="font-size: 15px; color: #1d2230">Сводка по предыдущим сообщениям</b><br>пересказ прошлого</span></div>
+  <path d="M129 503 L129 527" class="both"/>
+  <path d="M291 503 L291 527" class="both"/>
 
-<div style="position: absolute; left: 154px; top: 680px; width: 200px; height: 60px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #fff4e0; border: 2px solid #c98a1b; border-radius: 10px; font-size: 13px; line-height: 20px; color: #5b6170"><span><b style="font-size: 15px; color: #1d2230">Страховка</b><br>будит агента-память</span></div>
+  <!-- кратковременная память в ответчик -->
+  <path d="M210 380 L210 180 L868 180" class="flow"/>
+  <text x="400" y="170" class="lbl" text-anchor="middle">память о чате и разговор</text>
 
-<div style="position: absolute; left: 504px; top: 400px; width: 240px; height: 110px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e6efff; border: 2px solid #3b6fd8; border-radius: 10px; font-size: 14px; line-height: 22px"><span><b style="font-size: 16px">Агент-саммарайзер</b><br>собирает и ужимает контекст для ответчика</span></div>
+  <!-- Агент-фильтр -->
+  <rect x="525" y="610" width="198" height="100" rx="12" class="agent"/>
+  <text x="624" y="642" class="h">Агент-фильтр</text>
+  <text x="624" y="666" class="t">решает, есть ли повод</text>
+  <text x="624" y="686" class="t">ответить или что запомнить</text>
+  <path d="M560 610 L560 544" class="fire"/>
+  <text x="572" y="584" class="lbl-o">триггерит: <tspan style="font-weight: 400">есть повод ответить</tspan></text>
+  <text x="572" y="600" class="lbl-o" style="font-weight: 400">или есть что запомнить</text>
+  <path d="M380 625 L523 625" class="flow"/>
+  <text x="450" y="645" class="lbl" text-anchor="middle">читает разговор</text>
 
-<div style="position: absolute; left: 844px; top: 400px; width: 240px; height: 110px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e6efff; border: 2px solid #3b6fd8; border-radius: 10px; font-size: 14px; line-height: 22px"><span><b style="font-size: 16px">Агент-ответчик</b><br>«мозг»: отвечает, реагирует или молчит, запоминает факты</span></div>
+  <!-- Триггеры -->
+  <rect x="445" y="770" width="358" height="150" rx="12" class="code"/>
+  <text x="463" y="804" style="font-size: 15px; font-weight: 600; fill: #1d2230">Триггеры</text>
+  <text x="463" y="834" class="t" style="text-anchor: start; fill: #1d2230">• сообщение после долгого молчания</text>
+  <text x="463" y="860" class="t" style="text-anchor: start; fill: #1d2230">• пауза после цепочки сообщений</text>
+  <text x="463" y="886" class="t" style="text-anchor: start; fill: #1d2230">• каждые N сообщений подряд</text>
+  <path d="M624 770 L624 712" class="flow"/>
 
-<div style="position: absolute; left: 786px; top: 600px; width: 80px; height: 48px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e3f5f2; border: 2px solid #2a8a80; border-radius: 10px; font-size: 14px; font-family: ui-monospace, monospace">answer</div>
-<div style="position: absolute; left: 878px; top: 600px; width: 80px; height: 48px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e3f5f2; border: 2px solid #2a8a80; border-radius: 10px; font-size: 14px; font-family: ui-monospace, monospace">message</div>
-<div style="position: absolute; left: 970px; top: 600px; width: 80px; height: 48px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e3f5f2; border: 2px solid #2a8a80; border-radius: 10px; font-size: 14px; font-family: ui-monospace, monospace">react</div>
-<div style="position: absolute; left: 1062px; top: 600px; width: 80px; height: 48px; box-sizing: border-box; padding: 8px; display: flex; align-items: center; justify-content: center; text-align: center; background: #e3f5f2; border: 2px solid #2a8a80; border-radius: 10px; font-size: 14px; font-family: ui-monospace, monospace">silent</div>
+  <!-- Порог памяти -->
+  <rect x="110" y="700" width="200" height="84" rx="12" class="code"/>
+  <text x="210" y="726" class="h">Порог памяти</text>
+  <text x="210" y="748" class="t">&gt; 40 сообщений</text>
+  <text x="210" y="768" class="t">или &gt; 3000 токенов</text>
+  <path d="M210 700 L210 642" class="fire"/>
+  <text x="220" y="676" class="lbl-o">будит агента-память</text>
+  <path d="M443 850 L210 850 L210 786" class="fire"/>
+  <text x="326" y="842" class="lbl-o" text-anchor="middle">каждый цикл</text>
 
-<div style="position: absolute; left: 814px; top: 664px; width: 300px; text-align: center; font-size: 13px; line-height: 16px; color: #5b6170">answer, message и react уходят в чат</div>
-<div style="position: absolute; left: 444px; top: 543px; width: 80px; text-align: center; font-size: 13px; line-height: 16px; font-weight: 600; color: #b07810">триггерит</div>
-<div style="position: absolute; left: 452px; top: 617px; width: 64px; text-align: center; font-size: 13px; line-height: 16px; color: #5b6170">читает</div>
-<div style="position: absolute; left: 636px; top: 519px; width: 200px; text-align: left; font-size: 13px; line-height: 16px; color: #b07810"><b>триггерит:</b> есть повод ответить или есть что запомнить</div>
-<div style="position: absolute; left: 446px; top: 467px; width: 56px; text-align: center; font-size: 13px; line-height: 16px; color: #5b6170">читает</div>
-<div style="position: absolute; left: 486px; top: 282px; width: 156px; text-align: left; font-size: 13px; line-height: 16px; font-weight: 600; color: #5b6170">Кратковременная память</div>
-<div style="position: absolute; left: 666px; top: 330px; width: 120px; text-align: left; font-size: 13px; line-height: 16px; font-weight: 600; color: #5b6170">найденные факты</div>
-<div style="position: absolute; left: 770px; top: 427px; width: 48px; text-align: center; font-size: 13px; line-height: 16px; color: #5b6170">готов</div>
-<div style="position: absolute; left: 976px; top: 290px; width: 80px; text-align: left; font-size: 13px; line-height: 16px; color: #2a8a80; font-weight: 600">запомнить</div>
-
-</div>
-
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1210,"height":960}}'>
-class Component extends DCLogic {
-renderVals() {
-return {};
-}
-}
-</script>
+  <!-- легенда -->
+  <rect x="880" y="770" width="250" height="150" rx="10" style="fill: #ffffff; stroke: #d6d9e0; stroke-width: 1"/>
+  <rect x="900" y="787" width="14" height="14" rx="3" class="agent"/><text x="922" y="799" class="leg">агенты (LLM)</text>
+  <rect x="900" y="809" width="14" height="14" rx="3" class="code"/><text x="922" y="821" class="leg">код (без LLM)</text>
+  <rect x="900" y="831" width="14" height="14" rx="3" class="store"/><text x="922" y="843" class="leg">хранилища</text>
+  <rect x="900" y="853" width="14" height="14" rx="3" class="ltm"/><text x="922" y="865" class="leg">факты долгой памяти</text>
+  <rect x="900" y="875" width="14" height="14" rx="3" class="act"/><text x="922" y="887" class="leg">действия</text>
+  <path d="M900 906 L926 906" class="fire"/><text x="934" y="910" class="leg">триггерит</text>
+</svg>
 </body>
 </html>

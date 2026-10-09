@@ -19,8 +19,8 @@ def test_journal_order_is_insertion_not_ts():
     assert [m.id for m in s.messages_from("5")] == ["5", "7", "3"]
     assert [m.id for m in s.last_messages(2)] == ["7", "3"]
     assert [m.id for m in s.last_messages(10)] == ["10", "5", "7", "3"]
-    assert [m.id for m in s.messages_between("5", "3")] == ["5", "7"]
-    assert [m.id for m in s.messages_between(None, "7")] == ["10", "5"]
+    assert [m.id for m in s.messages_from("nope")] == ["10", "5", "7", "3"]  # неизвестный id → весь журнал
+    assert s.last_messages(0) == []
     assert s.position("5") < s.position("7") < s.position("3")
     assert s.position("nope") is None
 
@@ -35,15 +35,6 @@ def test_add_message_idempotent_and_roundtrip():
     assert got == m
     assert got.ts.tzinfo is not None
     assert s.get_message("2") is None
-
-
-def test_participants_exclude_bot():
-    s = Store(":memory:")
-    s.add_message(msg("1", author="Вова"))
-    s.add_message(msg("2", author="Бот", is_bot=True))
-    s.add_message(msg("3", author="Тимур"))
-    s.add_message(msg("4", author="Вова"))
-    assert s.participants() == ["Вова", "Тимур"]
 
 
 def test_state_json():
