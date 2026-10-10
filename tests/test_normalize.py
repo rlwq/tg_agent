@@ -6,7 +6,7 @@ from tgbot.memory.long_term import HashEmbedder, LongTermMemory
 from tgbot.normalize import batches, normalize
 from tgbot.storage import Store
 
-COMPOUND = "Дима Смыковский (жопа) учится в UTM, как Алексей"
+COMPOUND = "Ефим Котов (пончик) учится в НГУ, как Игнат"
 
 
 def make(*texts):
@@ -18,7 +18,7 @@ def make(*texts):
 
 
 def test_batches_cover_all_facts_once():
-    ltm = make(COMPOUND, "Алексей учится в UTM", "У Вовы дача", "Вова любит шашлык", "Тимур болеет за ЦСКА")
+    ltm = make(COMPOUND, "Игнат учится в НГУ", "У Вовы дача", "Вова любит шашлык", "Тимур болеет за ЦСКА")
     groups = batches(ltm, 2)
     ids = [f.id for g in groups for f in g]
     assert sorted(ids) == ["f1", "f2", "f3", "f4", "f5"] and len(ids) == len(set(ids))
@@ -27,21 +27,21 @@ def test_batches_cover_all_facts_once():
 
 
 async def test_normalize_splits_compound_fact(capsys):
-    ltm = make(COMPOUND, "Алексей учится в UTM")
+    ltm = make(COMPOUND, "Игнат учится в НГУ")
     llm = FakeLLM({"chronicler": [{"changes": [
-        {"action": "update", "fact": 1, "text": "У Димы Смыковского кличка Жопа"},
-        {"action": "add", "fact": 0, "text": "Дима Смыковский учится в UTM"},
-        {"action": "add", "fact": 0, "text": "Дима Смыковский и Алексей учатся вместе"},
+        {"action": "update", "fact": 1, "text": "У Ефима Котова кличка Пончик"},
+        {"action": "add", "fact": 0, "text": "Ефим Котов учится в НГУ"},
+        {"action": "add", "fact": 0, "text": "Ефим Котов и Игнат учатся вместе"},
     ]}]}, strict=True)
     await normalize(ltm, llm, "haiku", 20, dry_run=False)
     assert sorted(f.text for f, _ in ltm.store.all_facts()) == [
-        "Алексей учится в UTM", "Дима Смыковский и Алексей учатся вместе",
-        "Дима Смыковский учится в UTM", "У Димы Смыковского кличка Жопа",
+        "Ефим Котов и Игнат учатся вместе", "Ефим Котов учится в НГУ",
+        "Игнат учится в НГУ", "У Ефима Котова кличка Пончик",
     ]
     prompt = llm.calls[0]["prompt"]
     assert f"1. {COMPOUND}" in prompt and prompt.endswith("Необработанные сообщения:\n(сообщений нет)")
     out = capsys.readouterr().out
-    assert "пачка 1 из 1" in out and "+ «Дима Смыковский учится в UTM»" in out
+    assert "пачка 1 из 1" in out and "+ «Ефим Котов учится в НГУ»" in out
 
 
 async def test_dry_run_writes_nothing(capsys):

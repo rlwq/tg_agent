@@ -35,6 +35,9 @@ class FakeChat:
     async def message(self, text):
         return await self.answer(None, text)
 
+    async def typing(self):
+        self.typed = getattr(self, "typed", 0) + 1
+
     async def react(self, msg_id, emoji):
         pass
 
@@ -306,8 +309,8 @@ async def test_admin_tab_admin_id_and_names(tmp_path):
     env.write_text("ADMIN_ID=\n", encoding="utf-8")
     s = Settings()
     store = Store(":memory:")
-    store.add_message(Message("1", "Алексней", "привет", T0, author_tag="lisiy47"))
-    store.set_name("xfallensky", "Серёжа")
+    store.add_message(Message("1", "Ignatik", "привет", T0, author_tag="a_ignat"))
+    store.set_name("gleb_o", "Глеб")
     app = PanelApp([], store=store, settings=s, env_dir=tmp_path)
     async with app.run_test(size=(150, 40)) as pilot:
         await pilot.press("3")
@@ -319,7 +322,7 @@ async def test_admin_tab_admin_id_and_names(tmp_path):
         kv.move_cursor(row=1)
         await pilot.press("enter")  # окно правки админа
         await pilot.pause()
-        app.screen.query_one("#edit-value", Input).value = "394130110"
+        app.screen.query_one("#edit-value", Input).value = "123456789"
         await pilot.press("enter")
         await pilot.pause()
         kv.move_cursor(row=0)
@@ -329,42 +332,42 @@ async def test_admin_tab_admin_id_and_names(tmp_path):
         await pilot.press("enter")
         await pilot.pause()
         assert "после перезапуска" in str(kv.get_row("chat")[1]) and s.chat_id == 0
-        await pilot.click("#names", offset=(16, 1))  # одиночный щелчок по имени — сразу окно правки
+        await pilot.click("#names", offset=(11, 1))  # одиночный щелчок по имени — сразу окно правки
         await pilot.pause()
         assert type(app.screen).__name__ == "EditScreen"
         await pilot.press("escape")
         await pilot.pause()
-        app.query_one("#name-tag", Input).value = "@Lisiy47"
-        app.query_one("#name-value", Input).value = "Лысый"
+        app.query_one("#name-tag", Input).value = "@A_Ignat"
+        app.query_one("#name-value", Input).value = "Рыжий"
         app.set_name()
         await pilot.pause()
         names = app.query_one("#names", DataTable)
-        assert names.row_count == 2 and store.get_message("1").author == "Лысый"
+        assert names.row_count == 2 and store.get_message("1").author == "Рыжий"
         names.focus()
-        names.move_cursor(row=0, column=1)  # имя @lisiy47 — первый по алфавиту
+        names.move_cursor(row=0, column=1)  # имя @a_ignat — первый по алфавиту
         await pilot.press("enter")  # окно правки имени
         await pilot.pause()
         edit = app.screen.query_one("#edit-value", Input)
-        assert edit.value == "Лысый"
+        assert edit.value == "Рыжий"
         edit.value = "Лёша"
         await pilot.press("enter")
         await pilot.pause()
-        assert dict(store.names())["lisiy47"] == "Лёша" and store.get_message("1").author == "Лёша"
+        assert dict(store.names())["a_ignat"] == "Лёша" and store.get_message("1").author == "Лёша"
         names.move_cursor(row=0, column=0)  # ник: имя переезжает на новый ник
         await pilot.press("enter")
         await pilot.pause()
-        app.screen.query_one("#edit-value", Input).value = "@alexey"
+        app.screen.query_one("#edit-value", Input).value = "@b_ignat"
         await pilot.press("enter")
         await pilot.pause()
-        assert dict(store.names()) == {"alexey": "Лёша", "xfallensky": "Серёжа"}
+        assert dict(store.names()) == {"b_ignat": "Лёша", "gleb_o": "Глеб"}
         names.move_cursor(row=0, column=1)
         await pilot.press("enter")
         await pilot.pause()
         await pilot.click("#edit-delete")
         await pilot.pause()
-        assert store.names() == [("xfallensky", "Серёжа")]
+        assert store.names() == [("gleb_o", "Глеб")]
     text = env.read_text(encoding="utf-8")
-    assert s.admin_id == 394130110 and "ADMIN_ID=394130110" in text and "CHAT_ID=-1001" in text
+    assert s.admin_id == 123456789 and "ADMIN_ID=123456789" in text and "CHAT_ID=-1001" in text
 
 
 async def test_memory_tab_lists_and_searches_facts():
@@ -373,7 +376,7 @@ async def test_memory_tab_lists_and_searches_facts():
     s = Settings()
     store = Store(":memory:")
     ltm = LongTermMemory(store, HashEmbedder(), s)
-    for text in ("Вова болеет за Спартак", "Тимур учится в UTM", "У Вовы есть дача"):
+    for text in ("Вова болеет за Спартак", "Тимур учится в НГУ", "У Вовы есть дача"):
         ltm.add(text)
     store.set_state("summary", "10 окт 07:49 — Вечером бар.")
     app = PanelApp([], store=store, settings=s, ltm=ltm, conversation=5)

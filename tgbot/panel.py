@@ -47,7 +47,7 @@ DEFAULT_EFFORT = "по умолчанию"  # пустой effort в .env = ур
 
 STATUS_COLOR = {"ok": GO, "silent": DIM, "error": ERR, "running": RUN}
 DONE_KINDS = ("answer", "message", "react")  # что ответчик сделал в чате; skipped и error — нет
-FACT_KINDS = ("add", "update", "delete")  # что летописец сделал с долгой памятью
+FACT_KINDS = ("add", "update", "delete")  # что летописец сделал с памятью фактов
 
 
 # ── сводка цикла ──
@@ -218,7 +218,7 @@ def render_cycle(c: CycleView) -> RenderableType:
 
     if c.queries_agent:
         parts.append(Text(""))
-        parts.append(_agent_header("Агент-долгая-память", c.queries_agent))
+        parts.append(_agent_header("Агент-ассоциатор", c.queries_agent))
         if c.queries_agent.error:
             parts.append(_box("ошибка", Text(f"{c.queries_agent.error}\nпоиск шёл по тексту разговора", style=ERR), ERR, ERR))
         if not c.queries_agent.running:
@@ -459,7 +459,7 @@ class PanelApp(App):
         self.conversation = conversation  # сколько сообщений в текущем разговоре
         self.settings = settings  # те же настройки, что у бота: правка во вкладке применяется сразу
         self.env_dir = Path(env_dir) if env_dir else None  # куда сохранять (env/); None — только применить
-        self.ltm = ltm  # долгая память для поиска во вкладке «Память» (тот же гибридный поиск, что у бота)
+        self.ltm = ltm  # память фактов для поиска во вкладке «Память» (тот же гибридный поиск, что у бота)
         self._pending_chat: int | None = None  # новый CHAT_ID из вкладки «Админ», ждёт перезапуска
         self._bot = bot
         self._unsubscribe: Callable[[], None] | None = None
@@ -487,7 +487,7 @@ class PanelApp(App):
             with TabPane("Память", id="memory"):
                 with Horizontal(id="mem-body"):
                     left = Vertical(id="mem-left")
-                    left.border_title = "Долгая память"
+                    left.border_title = "Память фактов"
                     with left:
                         with Horizontal(id="mem-searchbar"):
                             yield Input(placeholder="фраза — поиск тем же поиском, что у бота; пусто — все факты",
@@ -703,7 +703,7 @@ class PanelApp(App):
             self.notify(f"{type(e).__name__}: {e}", title="Бот остановился", severity="error", timeout=600)
 
     # события живого бота
-    # вкладка «Память»: факты долгой памяти, поиск, память о чате
+    # вкладка «Память»: факты, поиск, память о чате
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         if event.pane.id == "memory":

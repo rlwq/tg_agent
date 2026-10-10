@@ -45,7 +45,7 @@
   <rect x="700" y="54" width="14" height="14" rx="3" class="agent"/><text x="722" y="66" class="leg">агенты (LLM)</text>
   <rect x="830" y="54" width="14" height="14" rx="3" class="code"/><text x="852" y="66" class="leg">код (без LLM)</text>
   <rect x="960" y="54" width="14" height="14" rx="3" class="store"/><text x="982" y="66" class="leg">хранилища</text>
-  <rect x="1080" y="54" width="14" height="14" rx="3" class="ltm"/><text x="1102" y="66" class="leg">долгая память</text>
+  <rect x="1080" y="54" width="14" height="14" rx="3" class="ltm"/><text x="1102" y="66" class="leg">память фактов</text>
   <rect x="700" y="80" width="14" height="14" rx="3" class="act"/><text x="722" y="92" class="leg">действия</text>
   <path d="M830 87 L856 87" class="fire"/><text x="864" y="92" class="leg">триггерит</text>
   <path d="M960 87 L986 87" class="keep"/><text x="994" y="92" class="leg">пишет факты</text>
@@ -66,13 +66,13 @@
   <rect x="1054" y="310" width="80" height="48" rx="10" class="act"/><text x="1094" y="339" class="mono">react</text>
   <text x="1002" y="384" class="leg" text-anchor="middle">уходят в чат; можно молчать</text>
 
-  <!-- Долгая память -->
+  <!-- Память фактов -->
   <rect x="420" y="410" width="740" height="254" rx="14" class="group"/>
-  <text x="1144" y="432" text-anchor="end" style="font-size: 14px; font-weight: 600; fill: #7a1f3d">Долгая память</text>
+  <text x="1144" y="432" text-anchor="end" style="font-size: 14px; font-weight: 600; fill: #7a1f3d">Память фактов</text>
 
   <rect x="436" y="470" width="180" height="170" rx="12" class="agent"/>
-  <text x="526" y="502" class="h">Агент-долгая-</text>
-  <text x="526" y="520" class="h">память</text>
+  <text x="526" y="502" class="h">Агент-</text>
+  <text x="526" y="520" class="h">ассоциатор</text>
   <text x="526" y="548" class="t">составляет запросы:</text>
   <text x="526" y="566" class="t">имена, клички,</text>
   <text x="526" y="584" class="t">отсылки; ищет факты</text>
@@ -91,7 +91,7 @@
   <text x="1022" y="552" class="t">и найденные факты; не пишет</text>
   <text x="1022" y="570" class="t">то, что уже есть, исправляет</text>
   <text x="1022" y="588" class="t">устаревшее. Пример:</text>
-  <text x="1022" y="612" class="t" style="fill: #1d2230">«у Димы кличка Жопа»</text>
+  <text x="1022" y="612" class="t" style="fill: #1d2230">«у Ефима кличка Пончик»</text>
 
   <path d="M898 555 L863 555" class="keep"/>
 
@@ -135,7 +135,7 @@
   <text x="536" y="776" class="t">есть что ответить</text>
   <text x="536" y="794" class="t">или запомнить</text>
   <path d="M526 698 L526 643" class="fire"/>
-  <text x="538" y="686" class="lbl-o">триггерит <tspan style="font-weight: 400">агента-долгую-память, а с ним ответчика и летописца</tspan></text>
+  <text x="538" y="686" class="lbl-o">триггерит <tspan style="font-weight: 400">агента-ассоциатора, а с ним ответчика и летописца</tspan></text>
   <text x="648" y="760" class="leg">нет повода — цикл окончен,</text>
   <text x="648" y="778" class="leg">ждём новых сообщений</text>
 

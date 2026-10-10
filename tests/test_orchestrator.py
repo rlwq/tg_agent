@@ -29,6 +29,9 @@ class FakeChat:
     async def message(self, text):
         return self._send("message", text, None)
 
+    async def typing(self):
+        self.typed = getattr(self, "typed", 0) + 1
+
     async def react(self, msg_id, emoji):
         if self.fail:
             raise RuntimeError("сеть отвалилась")
@@ -534,3 +537,20 @@ async def test_fallback_search_gets_full_fact_limit(tmp_path):
     await orch.run_cycle(trig())
     found = json.loads((tmp_path / "details" / "1.json").read_text())["data"]["search"]["found"]
     assert len(found) == 6  # все факты, а не один
+
+
+async def test_typing_while_responder_works(tmp_path):
+    # фильтр одобрил — в чате «печатает…»; ответчик закончил — статус больше не обновляется
+    chat = FakeChat()
+    llm = FakeLLM({"filter": [PASS], "queries": [{"queries": []}], "responder": [{"actions": []}],
+                   "chronicler": [NOTHING]})
+    orch, _, _ = make(tmp_path, llm, chat)
+    await orch.run_cycle(trig())
+    assert chat.typed >= 1 and orch._typing is None
+
+
+async def test_no_typing_when_filter_skips(tmp_path):
+    chat = FakeChat()
+    orch, _, _ = make(tmp_path, FakeLLM({"filter": [SKIP]}), chat)
+    await orch.run_cycle(trig())
+    assert getattr(chat, "typed", 0) == 0

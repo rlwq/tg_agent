@@ -1,4 +1,4 @@
-"""Разовая нормализация долгой памяти: летописец проходит по всем фактам пачками и приводит их к своим
+"""Разовая нормализация памяти фактов: летописец проходит по всем фактам пачками и приводит их к своим
 правилам (атомарные, одно имя на человека, без повторов и без источника). В пачку попадают похожие друг
 на друга факты, чтобы дубли и противоречия оказались рядом.
 
@@ -91,7 +91,7 @@ def main() -> None:
     store = Store(settings.data_dir / "bot.sqlite3")
     ltm = LongTermMemory(store, make_embedder(settings), settings)
     if not store.all_facts():
-        sys.exit("В долгой памяти нет фактов")
+        sys.exit("В памяти фактов нет фактов")
     llm = AnthropicLLM(AsyncAnthropic(), effort=settings.effort_by_step())
     cost = asyncio.run(normalize(ltm, llm, settings.chronicler_model, max(2, args.batch), args.dry_run))
     print(f"Готово{' (без записи)' if args.dry_run else ''}: фактов теперь {len(store.all_facts())}, "

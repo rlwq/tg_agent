@@ -22,14 +22,14 @@ def tg(sender, reply_to=None):
 
 
 def cmd(s, args, sender=None, reply_to=None):
-    return name_command(s, tg(sender or user(ADMIN, "Serghei", "xfallensky"), reply_to), args, ADMIN)
+    return name_command(s, tg(sender or user(ADMIN, "Gleb", "gleb_o"), reply_to), args, ADMIN)
 
 
 def make():
     s = Store(":memory:")
-    s.add_message(Message("1", "Алексней", "старое, до /name", T0))  # без ника
-    s.add_message(Message("2", "Алексней", "уже с ником", T0, author_tag="lisiy47"))
-    s.add_message(Message("3", "Serghei", "привет", T0, author_tag="xfallensky"))
+    s.add_message(Message("1", "Ignatik", "старое, до /name", T0))  # без ника
+    s.add_message(Message("2", "Ignatik", "уже с ником", T0, author_tag="a_ignat"))
+    s.add_message(Message("3", "Gleb", "привет", T0, author_tag="gleb_o"))
     s.add_message(Message("4", "Бот", "ответ", T0, is_bot=True))
     return s
 
@@ -40,40 +40,40 @@ def authors(s):
 
 def test_name_by_tag_renames_tagged_messages_at_once():
     s = make()
-    assert cmd(s, "@Lisiy47 Лысый") == "ок, @Lisiy47 теперь Лысый (переименовал 1 сообщ. в истории)"
-    assert authors(s) == ["Алексней", "Лысый", "Serghei", "Бот"]
-    assert s.names() == [("lisiy47", "Лысый")]
+    assert cmd(s, "@A_Ignat Рыжий") == "ок, @A_Ignat теперь Рыжий (переименовал 1 сообщ. в истории)"
+    assert authors(s) == ["Ignatik", "Рыжий", "Gleb", "Бот"]
+    assert s.names() == [("a_ignat", "Рыжий")]
 
 
 def test_new_message_resolves_name_and_renames_old_by_signature():
     s = make()
-    cmd(s, "@lisiy47 Лысый")
-    assert s.author_name("Lisiy47", "Алексней") == "Лысый"  # новое сообщение — уже с именем
-    assert authors(s) == ["Лысый", "Лысый", "Serghei", "Бот"]  # и старое без ника переименовано
-    assert s.get_message("1").author_tag == "lisiy47"
-    assert s.author_name("vera228", "Vera") == "Vera" and s.author_name(None, "Кто-то") == "Кто-то"
+    cmd(s, "@a_ignat Рыжий")
+    assert s.author_name("A_Ignat", "Ignatik") == "Рыжий"  # новое сообщение — уже с именем
+    assert authors(s) == ["Рыжий", "Рыжий", "Gleb", "Бот"]  # и старое без ника переименовано
+    assert s.get_message("1").author_tag == "a_ignat"
+    assert s.author_name("anya228", "Vera") == "Vera" and s.author_name(None, "Кто-то") == "Кто-то"
 
 
 def test_tag_never_seen_is_fine():
     s = make()
-    assert cmd(s, "@superpoopness Малой") == "ок, @superpoopness теперь Малой"
-    assert s.author_name("superpoopness", "Vera") == "Малой"
+    assert cmd(s, "@anya_m Мелкая") == "ок, @anya_m теперь Мелкая"
+    assert s.author_name("anya_m", "Vera") == "Мелкая"
 
 
 def test_self_reply_list_and_bad_input():
     s = make()
-    assert cmd(s, "Серёжа") == "ок, @xfallensky теперь Серёжа (переименовал 1 сообщ. в истории)"
-    assert cmd(s, "Лысый", reply_to=user(8, "Алексней", "lisiy47")).startswith("ок, @lisiy47 теперь Лысый")
+    assert cmd(s, "Глеб") == "ок, @gleb_o теперь Глеб (переименовал 1 сообщ. в истории)"
+    assert cmd(s, "Рыжий", reply_to=user(8, "Ignatik", "a_ignat")).startswith("ок, @a_ignat теперь Рыжий")
     assert cmd(s, "Вася", reply_to=user(9, "Без ника")) == "у него нет ника в Telegram, задать имя не получится"
-    assert cmd(s, "@xfallensky") == NAME_USAGE and cmd(s, "x" * 41) == NAME_USAGE
-    assert cmd(s, None) == "@lisiy47 — Лысый\n@xfallensky — Серёжа"
+    assert cmd(s, "@gleb_o") == NAME_USAGE and cmd(s, "x" * 41) == NAME_USAGE
+    assert cmd(s, None) == "@a_ignat — Рыжий\n@gleb_o — Глеб"
     assert cmd(Store(":memory:"), "").startswith("имён пока нет")
 
 
 def test_only_admin():
     s = make()
-    assert cmd(s, "@xfallensky Вася", sender=user(8, "Алексней")) == "имена задаёт только админ"
-    assert name_command(s, tg(user(8, "Алексней")), "Вася", 0).startswith("команда выключена: впиши в .env ADMIN_ID=8")
+    assert cmd(s, "@gleb_o Вася", sender=user(8, "Ignatik")) == "имена задаёт только админ"
+    assert name_command(s, tg(user(8, "Ignatik")), "Вася", 0).startswith("команда выключена: впиши в .env ADMIN_ID=8")
     assert s.names() == []
 
 
@@ -85,14 +85,14 @@ def test_migrates_old_databases(tmp_path):
                "is_bot INTEGER NOT NULL DEFAULT 0, author_id TEXT)")
     db.execute("CREATE TABLE people (user_id TEXT PRIMARY KEY, username TEXT, full_name TEXT NOT NULL, name TEXT)")
     db.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    db.execute("INSERT INTO people VALUES ('394', 'xfallensky', 'Serghei', 'Серёжа'), ('8', 'lisiy47', 'Алексней', NULL)")
-    db.execute("INSERT INTO messages (id, author, text, ts, author_id) VALUES ('1', 'Серёжа', 'hi', ?, '394')", (T0.isoformat(),))
-    db.execute("INSERT INTO state VALUES ('pending_names', ?)", (json.dumps({"superpoopness": "Малой"}),))
+    db.execute("INSERT INTO people VALUES ('394', 'gleb_o', 'Gleb', 'Глеб'), ('8', 'a_ignat', 'Ignatik', NULL)")
+    db.execute("INSERT INTO messages (id, author, text, ts, author_id) VALUES ('1', 'Глеб', 'hi', ?, '394')", (T0.isoformat(),))
+    db.execute("INSERT INTO state VALUES ('pending_names', ?)", (json.dumps({"anya_m": "Мелкая"}),))
     db.commit()
     db.close()
     s = Store(path)
-    assert s.names() == [("superpoopness", "Малой"), ("xfallensky", "Серёжа")]
-    assert s.get_message("1").author_tag == "xfallensky"
+    assert s.names() == [("anya_m", "Мелкая"), ("gleb_o", "Глеб")]
+    assert s.get_message("1").author_tag == "gleb_o"
     assert s.get_state("pending_names") is None
     assert "people" not in {r[0] for r in s.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     Store(path)  # повторное открытие уже мигрированной базы

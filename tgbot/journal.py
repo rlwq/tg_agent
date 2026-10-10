@@ -19,7 +19,7 @@ from tgbot.models import Message, Trigger, TriggerKind
 
 log = logging.getLogger("tgbot")
 
-STEP_NAMES = {"memory": "агент-память", "filter": "агент-фильтр", "queries": "агент-долгая-память",
+STEP_NAMES = {"memory": "агент-память", "filter": "агент-фильтр", "queries": "агент-ассоциатор",
               "responder": "агент-ответчик", "chronicler": "агент-летописец"}
 AGENT_FIELDS = {"memory": "memory", "filter": "filter", "queries": "queries_agent", "responder": "responder",
                 "chronicler": "chronicler"}
@@ -80,7 +80,7 @@ class CycleView:
     responder: AgentRun | None = None
     actions: list[ActionView] = field(default_factory=list)
     chronicler: AgentRun | None = None
-    changes: list[ActionView] = field(default_factory=list)  # что летописец сделал с долгой памятью
+    changes: list[ActionView] = field(default_factory=list)  # что летописец сделал с памятью фактов
     calls: list[CallView] = field(default_factory=list)
     message_ids: list[str] = field(default_factory=list)  # из журнала, пока сообщения не подгружены
 

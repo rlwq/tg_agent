@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC
 
 from aiogram import Bot
+from aiogram.enums import ChatAction
 from aiogram.types import Message as TgMessage
 from aiogram.types import ReactionTypeEmoji, ReplyParameters
 
@@ -103,3 +104,6 @@ class TelegramChat:
         await self.bot.set_message_reaction(
             self.chat_id, int(msg_id), reaction=[ReactionTypeEmoji(emoji=emoji)]
         )
+
+    async def typing(self) -> None:
+        await self.bot.send_chat_action(self.chat_id, ChatAction.TYPING)

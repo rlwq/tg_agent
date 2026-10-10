@@ -34,6 +34,11 @@ class ChatPort(Protocol):
     async def answer(self, reply_to: str, text: str) -> Message: ...
     async def message(self, text: str) -> Message: ...
     async def react(self, msg_id: str, emoji: str) -> None: ...
+    async def typing(self) -> None:
+        """Статус «печатает…» в чате (гаснет сам через несколько секунд)."""
+
+
+TYPING_EVERY_S = 4.0  # Telegram держит «печатает…» около 5 с: обновляем чуть чаще
 
 
 def plural(n: int, one: str, few: str, many: str) -> str:
@@ -65,6 +70,7 @@ class Orchestrator:
         self._running = False
         self._pending: Trigger | None = None
         self._task: asyncio.Task | None = None
+        self._typing: asyncio.Task | None = None  # «печатает…», пока ответчик думает
 
     # ── вход от триггеров ──
 
@@ -98,6 +104,7 @@ class Orchestrator:
                     await self.run_cycle(trigger)
                 except Exception:
                     log.exception("цикл упал целиком")
+                    self._stop_typing()
                 if self._pending is None:
                     break
                 trigger, self._pending = self._pending, None
@@ -114,6 +121,7 @@ class Orchestrator:
         tools = _Actions(self, n)
 
         def finish(compact: bool = False) -> str:
+            self._stop_typing()
             block = clog.finish(compact=compact)
             calls = clog.all_calls
             emit(CycleFinished(
@@ -169,8 +177,9 @@ class Orchestrator:
         # 5. skip: без агента-памяти цикл занимает две строки, заголовок и фильтр
         if not passed:
             return finish(compact=not reason)
+        self._start_typing()  # фильтр одобрил: в чате видно, что бот пишет, пока работают агенты
 
-        # 6. Агент-запросы: что искать в долгой памяти
+        # 6. Агент-запросы: что искать в памяти фактов
         queries: list[str] = []
         started("queries", self.s.queries_model)
         try:
@@ -209,11 +218,13 @@ class Orchestrator:
             except StepFailed as e:
                 done("responder", e.calls, e.reason)
                 return e.reason
+            finally:
+                self._stop_typing()  # ответ отправлен или бот решил молчать — летописца не ждём
             done("responder", run.calls)
             return None
 
         async def chronicle() -> list[str]:
-            """Летописец: что записать в долгую память, по найденным фактам. Возвращает строки читаемого лога."""
+            """Летописец: что записать в память фактов, по найденным фактам. Возвращает строки читаемого лога."""
             started("chronicler", self.s.chronicler_model)
             try:
                 result = await run_chronicler(self.llm, self.s.chronicler_model, facts, messages, new_ids)
@@ -234,6 +245,25 @@ class Orchestrator:
         if "chronicler" in out:
             clog.step("летописец", *out["chronicler"])
         return finish()
+
+    def _start_typing(self) -> None:
+        self._stop_typing()
+        self._typing = asyncio.get_running_loop().create_task(self._keep_typing())
+
+    def _stop_typing(self) -> None:
+        if self._typing is not None:
+            self._typing.cancel()
+            self._typing = None
+
+    async def _keep_typing(self) -> None:
+        """«Бот печатает…» в Telegram, пока его не остановят: статус гаснет сам, поэтому повторяем."""
+        while True:
+            try:
+                await self.chat.typing()
+            except Exception as e:  # статус — украшение: ошибка сети не должна мешать циклу
+                log.warning(f"не удалось показать «печатает…»: {type(e).__name__}: {e}")
+                return
+            await asyncio.sleep(TYPING_EVERY_S)
 
     def _new_ids(self) -> set[str]:
         """Сообщения людей, пришедшие с прошлого цикла (необработанные). Сообщения бота сюда не входят:
@@ -282,7 +312,7 @@ class Orchestrator:
 
 
 async def write_facts(ltm: LongTermMemory, n: int, result: ChronicleResult) -> list[str]:
-    """Изменения летописца в долгую память по порядку, строки читаемого лога. Каждое изменение уходит
+    """Изменения летописца в память фактов по порядку, строки читаемого лога. Каждое изменение уходит
     и в панель событием FactChanged (n — номер цикла)."""
     lines: list[str] = []
     for ch in result.changes:
