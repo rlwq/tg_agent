@@ -63,7 +63,7 @@ def answered(minute: float, trigger: str = "пауза 17 с") -> CycleView:
     return CycleView(
         at=at(minute), trigger=trigger, status="ok", duration_s=3.8, cost_usd=0.0070, tokens=6100, **ctx(9, 2),
         filter=AgentRun(HAIKU, 0.7, 0.0002), passed=True,
-        queries_agent=AgentRun(HAIKU, 0.9, 0.0002),
+        associations=AgentRun(HAIKU, 0.9, 0.0002),
         tree=[
             ("университет, в котором учится Тимур", ["Тимур учится в МГУ на мехмате"]),
             ("сессия у Тимура", ["Тимур в июне завалил сессию по матану"]),
@@ -80,12 +80,12 @@ def answered(minute: float, trigger: str = "пауза 17 с") -> CycleView:
         changes=[ActionView("add", "У Вовы есть свой мангал")],
         calls=[
             CallView("filter", HAIKU, FILTER_SYSTEM, FILTER_PROMPT, '{"decision": "pass"}'),
-            CallView("queries", HAIKU, "Ты составляешь запросы к памяти фактов чат-бота… ", FILTER_PROMPT,
+            CallView("associations", HAIKU, "Ты составляешь запросы к памяти о мире чат-бота… ", FILTER_PROMPT,
                      '{"queries": ["университет, в котором учится Тимур", "сессия у Тимура", "Колобок — кличка", "планы на субботу"]}'),
             CallView("responder", SONNET, "Ты участник чата друзей в Telegram. …",
                      "Память о чате:\n" + SUMMARY + "\n\nСейчас: …\n\nИзвестные факты:\n- Тимур учится в МГУ на мехмате\n…",
                      '{"actions": [{"action": "answer", "id": "210", "text": "а на чём перенесли? на матан опять?"}, …]}'),
-            CallView("chronicler", HAIKU, "Ты ведёшь память фактов чат-бота… ", "Сейчас: …\n\nНайденные факты:\n1. Тимур учится в МГУ на мехмате\n…",
+            CallView("chronicler", HAIKU, "Ты ведёшь память о мире чат-бота… ", "Сейчас: …\n\nНайденные факты:\n1. Тимур учится в МГУ на мехмате\n…",
                      '{"changes": [{"action": "add", "fact": 0, "text": "У Вовы есть свой мангал"}]}'),
         ],
     )
@@ -128,7 +128,7 @@ def error_cycle(minute: float) -> CycleView:
 
 def running_cycle() -> CycleView:
     return CycleView(at=at(0), trigger="15 подряд", **ctx(11, 2),
-                     filter=AgentRun(HAIKU, 0.6, 0.0002), passed=True, queries_agent=AgentRun(HAIKU, running=True))
+                     filter=AgentRun(HAIKU, 0.6, 0.0002), passed=True, associations=AgentRun(HAIKU, running=True))
 
 
 def mock_cycles() -> list[CycleView]:
@@ -149,10 +149,10 @@ def mock_cycles() -> list[CycleView]:
 def main() -> None:
     set_timezone("Europe/Chisinau")
     info = BotStarted("Бот", "dacha_bot", -1001234567890,
-                      {"filter": HAIKU, "memory": HAIKU, "queries": HAIKU, "chronicler": HAIKU, "responder": SONNET}, 40)
+                      {"filter": HAIKU, "chat_memory": HAIKU, "associations": HAIKU, "chronicler": HAIKU, "responder": SONNET}, 40)
     store = Store(":memory:")  # имена для вкладки «Админ»; база в памяти, настоящую макет не трогает
     store.set_name("vova", "Вова")
-    PanelApp(mock_cycles(), info=info, now_step="агент-ассоциатор", conversation=14,
+    PanelApp(mock_cycles(), info=info, now_step="агент-ассоциаций", conversation=14,
              settings=Settings(), store=store).run()  # без env_dir: в env/ макет ничего не пишет
 
 

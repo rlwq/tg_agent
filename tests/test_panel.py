@@ -9,7 +9,7 @@ from tests.fakes import FakeLLM
 from tgbot import events
 from tgbot.config import Settings
 from tgbot.journal import CycleFeed, CycleJournal, cycle_from_dict, cycle_to_dict, trigger_label
-from tgbot.memory.long_term import HashEmbedder, LongTermMemory
+from tgbot.memory.world import HashEmbedder, WorldMemory
 from tgbot.memory.short_term import ShortTermMemory
 from tgbot.models import Message, Trigger, TriggerKind
 from tgbot.orchestrator import Orchestrator
@@ -47,9 +47,9 @@ def make(tmp_path, llm, chat=None, **settings):
     store = Store(":memory:")
     for i, (who, text) in enumerate([("Вова", "сегодня матч"), ("Тимур", "ЦСКА порвёт"), ("Вова", "бот, кто выиграет?")]):
         store.add_message(Message(str(i + 1), who, text, T0 + timedelta(seconds=i)))
-    ltm = LongTermMemory(store, HashEmbedder(), s)
-    ltm.add("Вова болеет за Спартак")
-    orch = Orchestrator(s, store, ShortTermMemory(store, s), ltm, llm, chat or FakeChat(), tmp_path)
+    world_memory = WorldMemory(store, HashEmbedder(), s)
+    world_memory.add("Вова болеет за Спартак")
+    orch = Orchestrator(s, store, ShortTermMemory(store, s), world_memory, llm, chat or FakeChat(), tmp_path)
     return orch, store
 
 
@@ -77,7 +77,7 @@ def trig(kind=TriggerKind.BURST_PAUSE, pause=17.0, n=3, start="1"):
 def answered_llm():
     return FakeLLM({
         "filter": [PASS],
-        "queries": [{"queries": ["Вова болеет", "матч"]}],
+        "associations": [{"queries": ["Вова болеет", "матч"]}],
         "responder": [{"actions": [
             {"action": "answer", "id": "3", "text": "ставлю на ничью"},
             {"action": "react", "id": "2", "text": "🤔"},
@@ -131,7 +131,7 @@ async def test_feed_builds_answered_cycle(tmp_path):
         ("update", "Вова болеет за Спартак с детства", "Вова болеет за Спартак"),
         ("skipped", "delete: факта 7 нет в списке", None),
     ]
-    assert sorted(x.step for x in c.calls) == ["chronicler", "filter", "queries", "responder"]
+    assert sorted(x.step for x in c.calls) == ["associations", "chronicler", "filter", "responder"]
     out = rendered_cycle(c)
     assert "НЕ ПРОШЛО ПРОВЕРКУ" in out and "answer: сообщение 999 не найдено" in out
     assert "delete: факта 7 нет в списке" in out
@@ -143,14 +143,14 @@ async def test_feed_builds_answered_cycle(tmp_path):
 async def test_feed_statuses_silent_error_and_send_failure(tmp_path):
     feed, _ = await run_with_feed(tmp_path, FakeLLM({"filter": [SKIP, "{битый", "снова битый"]}), trig(), trig())
     silent, failed = feed.cycles
-    assert silent.status == "silent" and silent.passed is False and silent.queries_agent is None
+    assert silent.status == "silent" and silent.passed is False and silent.associations is None
     assert silent.chronicler is None  # skip: цикл окончен целиком
     assert failed.status == "error" and failed.filter.error and failed.passed is None
     assert len(failed.calls) == 2  # обе попытки видны в окне промптов
     render_cycle(silent)
     render_cycle(failed)
 
-    llm = FakeLLM({"filter": [PASS], "queries": [{"queries": []}], "chronicler": [RuntimeError("500")],
+    llm = FakeLLM({"filter": [PASS], "associations": [{"queries": []}], "chronicler": [RuntimeError("500")],
                    "responder": [{"actions": [{"action": "answer", "id": "3", "text": "ничья"}]}]})
     feed, _ = await run_with_feed(tmp_path, llm, trig(), chat=FakeChat(fail=True))
     [c] = feed.cycles
@@ -161,8 +161,8 @@ async def test_feed_statuses_silent_error_and_send_failure(tmp_path):
     assert len(c.tree) == 3 and c.tree[2][0].startswith("сегодня матч")  # поиск по тексту
 
 
-async def test_feed_memory_agent_and_running_step(tmp_path):
-    llm = FakeLLM({"memory": [{"new_pinned_id": "3", "summary": "Спорят о матче (9 окт 15:00)."}], "filter": [SKIP]})
+async def test_feed_chat_memory_and_running_step(tmp_path):
+    llm = FakeLLM({"chat_memory": [{"new_pinned_id": "3", "summary": "Спорят о матче (9 окт 15:00)."}], "filter": [SKIP]})
     feed = CycleFeed()
     seen_steps = []
 
@@ -178,7 +178,7 @@ async def test_feed_memory_agent_and_running_step(tmp_path):
     finally:
         unsubscribe()
     [c] = feed.cycles
-    assert seen_steps == ["агент-память", "агент-фильтр"]
+    assert seen_steps == ["агент памяти о чате", "агент-фильтр"]
     assert c.memory_reason == "в текущем разговоре 3 сообщения"
     assert (c.memory_cut, c.memory_left, c.memory_words) == (2, 1, 6)
     assert c.summary == "Спорят о матче (9 окт 15:00)." and [m.id for m in c.messages] == ["3"]
@@ -216,7 +216,7 @@ async def test_journal_writes_and_loads_cycles(tmp_path):
         await pilot.press("down")
         assert app.selected() is c and [m.id for m in c.messages] == ["1", "2", "3"]
         assert c.actions[0].target.text == "бот, кто выиграет?"
-        assert sorted(x.step for x in app._load_calls(c)) == ["chronicler", "filter", "queries", "responder"]
+        assert sorted(x.step for x in app._load_calls(c)) == ["associations", "chronicler", "filter", "responder"]
 
 
 def test_old_journal_fact_actions_become_changes():
@@ -241,7 +241,7 @@ def test_journal_skips_broken_lines(tmp_path):
 
 async def test_panel_live_mode(tmp_path):
     started = asyncio.Event()
-    orch, store = make(tmp_path, FakeLLM({"filter": [SKIP, SKIP, SKIP], "queries": [{"queries": []}],
+    orch, store = make(tmp_path, FakeLLM({"filter": [SKIP, SKIP, SKIP], "associations": [{"queries": []}],
                                           "chronicler": [NOTHING]}))
 
     async def bot():
@@ -375,11 +375,11 @@ async def test_memory_tab_lists_and_searches_facts():
 
     s = Settings()
     store = Store(":memory:")
-    ltm = LongTermMemory(store, HashEmbedder(), s)
+    world_memory = WorldMemory(store, HashEmbedder(), s)
     for text in ("Вова болеет за Спартак", "Тимур учится в НГУ", "У Вовы есть дача"):
-        ltm.add(text)
+        world_memory.add(text)
     store.set_state("summary", "10 окт 07:49 — Вечером бар.")
-    app = PanelApp([], store=store, settings=s, ltm=ltm, conversation=5)
+    app = PanelApp([], store=store, settings=s, world_memory=world_memory, conversation=5)
     async with app.run_test(size=(150, 40)) as pilot:
         await pilot.press("4")
         await app.workers.wait_for_complete()

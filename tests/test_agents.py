@@ -1,4 +1,4 @@
-"""Тесты агентов: форматирование, фильтр, агент-запросы."""
+"""Тесты агентов: форматирование, фильтр, агент-ассоциаций."""
 
 from datetime import UTC, datetime
 
@@ -15,8 +15,8 @@ from tgbot.agents.common import (
 )
 from tgbot.agents.filter import SCHEMA as FILTER_SCHEMA
 from tgbot.agents.filter import run_filter
-from tgbot.agents.queries import SYSTEM as QUERIES_SYSTEM
-from tgbot.agents.queries import run_queries
+from tgbot.agents.associations import SYSTEM as QUERIES_SYSTEM
+from tgbot.agents.associations import run_associations
 from tgbot.models import Message, StepFailed
 
 
@@ -163,15 +163,15 @@ async def test_filter_broken_json_twice_fails():
     assert len(llm.calls) == 2
 
 
-# ---------- агент-запросы ----------
+# ---------- агент-ассоциаций ----------
 
 
 async def test_queries_cleanup():
     answer = {"queries": ["  университет, где учится Тимур ", "Вова", "", "Вова", 5, None, "   ", "Колобок"]}
-    llm = FakeLLM({"queries": [answer]})
-    queries, call = await run_queries(llm, "cheap", MSGS, {"123"}, limit=8)
+    llm = FakeLLM({"associations": [answer]})
+    queries, call = await run_associations(llm, "cheap", MSGS, {"123"}, limit=8)
     assert queries == ["университет, где учится Тимур", "Вова", "Колобок"]
-    assert call.step == "queries"
+    assert call.step == "associations"
     c = llm.calls[0]
     assert c["system"] == QUERIES_SYSTEM.format(limit=8)
     assert "до 8 запросов" in c["system"]
@@ -181,14 +181,14 @@ async def test_queries_cleanup():
 
 
 async def test_queries_limit_and_empty():
-    llm = FakeLLM({"queries": [{"queries": ["а", "б", "в", "а", "г"]}, {"queries": []}, {}]})
-    queries, _ = await run_queries(llm, "cheap", MSGS, set(), limit=3)
+    llm = FakeLLM({"associations": [{"queries": ["а", "б", "в", "а", "г"]}, {"queries": []}, {}]})
+    queries, _ = await run_associations(llm, "cheap", MSGS, set(), limit=3)
     assert queries == ["а", "б", "в"]
-    assert (await run_queries(llm, "cheap", MSGS, set(), limit=3))[0] == []
-    assert (await run_queries(llm, "cheap", MSGS, set(), limit=3))[0] == []  # без поля queries
+    assert (await run_associations(llm, "cheap", MSGS, set(), limit=3))[0] == []
+    assert (await run_associations(llm, "cheap", MSGS, set(), limit=3))[0] == []  # без поля queries
 
 
 async def test_queries_strict_schema_fails():
-    llm = FakeLLM({"queries": [{"queries": "Вова"}, {"queries": [1]}]}, strict=True)
+    llm = FakeLLM({"associations": [{"queries": "Вова"}, {"queries": [1]}]}, strict=True)
     with pytest.raises(StepFailed):
-        await run_queries(llm, "cheap", MSGS, set(), limit=3)
+        await run_associations(llm, "cheap", MSGS, set(), limit=3)

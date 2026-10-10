@@ -22,7 +22,7 @@ from .config import AGENTS, ENV_DIR, Settings, load_env
 from .cyclelog import msg_ref
 from .events import BotStarted, ChatMessage, emit, subscribe
 from .llm import AnthropicLLM
-from .memory.long_term import Embedder, LongTermMemory, make_embedder
+from .memory.world import Embedder, WorldMemory, make_embedder
 from .memory.short_term import ShortTermMemory
 from .orchestrator import Orchestrator
 from .journal import CycleJournal
@@ -78,10 +78,10 @@ async def run_bot(settings: Settings, embedder: Embedder, store: Store, handle_s
                         {a: getattr(settings, f"{a}_model") for a in AGENTS}, settings.memory_max_messages))
 
         stm = ShortTermMemory(store, settings)
-        ltm = LongTermMemory(store, embedder, settings)
+        world_memory = WorldMemory(store, embedder, settings)
         llm = AnthropicLLM(AsyncAnthropic(), effort=settings.effort_by_step)  # читается на каждом вызове: панель меняет на лету
         chat = TelegramChat(bot, settings.chat_id, me.id, bot_name)
-        orch = Orchestrator(settings, store, stm, ltm, llm, chat, settings.data_dir / "logs")
+        orch = Orchestrator(settings, store, stm, world_memory, llm, chat, settings.data_dir / "logs")
         triggers = TriggerEngine(settings, orch.fire)
 
         dp = Dispatcher()
@@ -154,7 +154,7 @@ def main() -> None:
         conversation=len(ShortTermMemory(store, settings).current_messages()),
         settings=settings,  # те же настройки, что у бота: вкладка «Модели» меняет их на лету
         env_dir=ENV_DIR,
-        ltm=LongTermMemory(store, embedder, settings),  # поиск во вкладке «Память»
+        world_memory=WorldMemory(store, embedder, settings),  # поиск во вкладке «Память»
     )
     logging.getLogger("tgbot").addHandler(PanelLogHandler(app))
     app.run()

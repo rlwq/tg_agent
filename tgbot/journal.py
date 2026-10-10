@@ -19,9 +19,11 @@ from tgbot.models import Message, Trigger, TriggerKind
 
 log = logging.getLogger("tgbot")
 
-STEP_NAMES = {"memory": "агент-память", "filter": "агент-фильтр", "queries": "агент-ассоциатор",
+# "queries" — прежнее имя шага агента ассоциаций, оно осталось в старых логах
+STEP_NAMES = {"chat_memory": "агент памяти о чате", "memory": "агент памяти о чате", "filter": "агент-фильтр", "associations": "агент-ассоциаций", "queries": "агент-ассоциаций",
               "responder": "агент-ответчик", "chronicler": "агент-летописец"}
-AGENT_FIELDS = {"memory": "memory", "filter": "filter", "queries": "queries_agent", "responder": "responder",
+AGENT_FIELDS = {"chat_memory": "memory", "memory": "memory", "filter": "filter", "associations": "associations", "queries": "associations",
+                "responder": "responder",
                 "chronicler": "chronicler"}
 
 
@@ -75,12 +77,12 @@ class CycleView:
     memory_words: int = 0
     filter: AgentRun | None = None
     passed: bool | None = None
-    queries_agent: AgentRun | None = None
+    associations: AgentRun | None = None
     tree: list[tuple[str, list[str]]] = field(default_factory=list)  # запрос → найденные им факты
     responder: AgentRun | None = None
     actions: list[ActionView] = field(default_factory=list)
     chronicler: AgentRun | None = None
-    changes: list[ActionView] = field(default_factory=list)  # что летописец сделал с памятью фактов
+    changes: list[ActionView] = field(default_factory=list)  # что летописец сделал с памятью о мире
     calls: list[CallView] = field(default_factory=list)
     message_ids: list[str] = field(default_factory=list)  # из журнала, пока сообщения не подгружены
 
@@ -141,7 +143,7 @@ class CycleFeed:
             c.changes.append(ActionView(e.kind, e.text, old=e.old))
         elif isinstance(e, events.CycleFinished):
             c.cost_usd, c.tokens, c.duration_s = e.cost_usd, e.tokens, e.duration_s
-            agents = [c.memory, c.filter, c.queries_agent, c.responder, c.chronicler]
+            agents = [c.memory, c.filter, c.associations, c.responder, c.chronicler]
             failed = any(a and a.error for a in agents) or any(a.kind == "error" for a in c.actions + c.changes)
             c.status = "error" if failed else "ok" if e.answered else "silent"
             self.now_step = ""
@@ -170,7 +172,7 @@ def cycle_to_dict(c: CycleView) -> dict:
         "memory": _run_to_dict(c.memory), "memory_reason": c.memory_reason, "memory_cut": c.memory_cut,
         "memory_left": c.memory_left, "memory_words": c.memory_words,
         "filter": _run_to_dict(c.filter), "passed": c.passed,
-        "queries": _run_to_dict(c.queries_agent), "tree": [[q, fs] for q, fs in c.tree],
+        "associations": _run_to_dict(c.associations), "tree": [[q, fs] for q, fs in c.tree],
         "responder": _run_to_dict(c.responder),
         "actions": [{"kind": a.kind, "text": a.text, "target_id": a.target_id} for a in c.actions],
         "chronicler": _run_to_dict(c.chronicler),
@@ -192,7 +194,7 @@ def cycle_from_dict(d: dict) -> CycleView:
         memory=_run_from_dict(d.get("memory")), memory_reason=d.get("memory_reason", ""),
         memory_cut=d.get("memory_cut", 0), memory_left=d.get("memory_left", 0), memory_words=d.get("memory_words", 0),
         filter=_run_from_dict(d.get("filter")), passed=d.get("passed"),
-        queries_agent=_run_from_dict(d.get("queries")), tree=[(q, list(fs)) for q, fs in d.get("tree", [])],
+        associations=_run_from_dict(d.get("associations") or d.get("queries")), tree=[(q, list(fs)) for q, fs in d.get("tree", [])],
         responder=_run_from_dict(d.get("responder")),
         actions=[ActionView(a["kind"], a["text"], target_id=a.get("target_id")) for a in actions],
         chronicler=_run_from_dict(d.get("chronicler")),

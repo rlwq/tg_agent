@@ -47,7 +47,7 @@ DEFAULT_EFFORT = "по умолчанию"  # пустой effort в .env = ур
 
 STATUS_COLOR = {"ok": GO, "silent": DIM, "error": ERR, "running": RUN}
 DONE_KINDS = ("answer", "message", "react")  # что ответчик сделал в чате; skipped и error — нет
-FACT_KINDS = ("add", "update", "delete")  # что летописец сделал с памятью фактов
+FACT_KINDS = ("add", "update", "delete")  # что летописец сделал с памятью о мире
 
 
 # ── сводка цикла ──
@@ -186,7 +186,7 @@ def render_cycle(c: CycleView) -> RenderableType:
     parts: list[RenderableType] = []
 
     if c.memory:
-        parts.append(_agent_header("Агент-память", c.memory))
+        parts.append(_agent_header("Агент памяти о чате", c.memory))
         if c.memory.error:
             parts.append(_box("ошибка", Text(c.memory.error, style=ERR), ERR, ERR))
         elif not c.memory.running:
@@ -216,12 +216,12 @@ def render_cycle(c: CycleView) -> RenderableType:
         elif c.passed is False:
             parts.append(_verdict("ОТКАЗАНО", ERR))
 
-    if c.queries_agent:
+    if c.associations:
         parts.append(Text(""))
-        parts.append(_agent_header("Агент-ассоциатор", c.queries_agent))
-        if c.queries_agent.error:
-            parts.append(_box("ошибка", Text(f"{c.queries_agent.error}\nпоиск шёл по тексту разговора", style=ERR), ERR, ERR))
-        if not c.queries_agent.running:
+        parts.append(_agent_header("Агент-ассоциаций", c.associations))
+        if c.associations.error:
+            parts.append(_box("ошибка", Text(f"{c.associations.error}\nпоиск шёл по тексту разговора", style=ERR), ERR, ERR))
+        if not c.associations.running:
             nq, nf = len(c.tree), sum(len(f) for _, f in c.tree)
             parts.append(_box(f"запросы → найдено · {nq} {plural(nq, 'запрос', 'запроса', 'запросов')}, "
                               f"{nf} {plural(nf, 'факт', 'факта', 'фактов')}", _tree(c.tree)))
@@ -447,7 +447,7 @@ class PanelApp(App):
         conversation: int | None = None,
         settings: Settings | None = None,
         env_dir: Path | None = None,
-        ltm=None,
+        world_memory=None,
     ):
         super().__init__()
         self.cycles = cycles  # от старых к новым
@@ -459,7 +459,7 @@ class PanelApp(App):
         self.conversation = conversation  # сколько сообщений в текущем разговоре
         self.settings = settings  # те же настройки, что у бота: правка во вкладке применяется сразу
         self.env_dir = Path(env_dir) if env_dir else None  # куда сохранять (env/); None — только применить
-        self.ltm = ltm  # память фактов для поиска во вкладке «Память» (тот же гибридный поиск, что у бота)
+        self.world_memory = world_memory  # память о мире для поиска во вкладке «Память» (тот же гибридный поиск, что у бота)
         self._pending_chat: int | None = None  # новый CHAT_ID из вкладки «Админ», ждёт перезапуска
         self._bot = bot
         self._unsubscribe: Callable[[], None] | None = None
@@ -487,7 +487,7 @@ class PanelApp(App):
             with TabPane("Память", id="memory"):
                 with Horizontal(id="mem-body"):
                     left = Vertical(id="mem-left")
-                    left.border_title = "Память фактов"
+                    left.border_title = "Память о мире"
                     with left:
                         with Horizontal(id="mem-searchbar"):
                             yield Input(placeholder="фраза — поиск тем же поиском, что у бота; пусто — все факты",
@@ -722,8 +722,8 @@ class PanelApp(App):
         self.run_worker(self._load_facts(query), group="memory", exclusive=True)
 
     async def _load_facts(self, query: str) -> None:
-        if query and self.ltm is not None:
-            found = await asyncio.to_thread(self.ltm.search_scored, query, 30)
+        if query and self.world_memory is not None:
+            found = await asyncio.to_thread(self.world_memory.search_scored, query, 30)
         else:
             facts = sorted((f for f, _ in await asyncio.to_thread(self.store.all_facts)),
                            key=lambda f: f.updated_at, reverse=True)

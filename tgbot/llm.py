@@ -199,7 +199,7 @@ def supports_effort(model: str) -> bool:
 
 
 # уровень effort по шагу, если не передан явно (в проде его задают настройки, см. Settings.effort_by_step)
-DEFAULT_EFFORT = {"filter": "low", "queries": "low"}
+DEFAULT_EFFORT = {"filter": "low", "associations": "low"}
 
 CACHE = {"type": "ephemeral"}  # 5 минут; каждое чтение продлевает
 # Потолок ответа модели: «без лимита» для шагов, где модель может долго думать (thinking входит в max_tokens).

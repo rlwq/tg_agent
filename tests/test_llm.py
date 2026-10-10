@@ -246,7 +246,7 @@ async def test_anthropic_effort_rules():
     llm = AnthropicLLM(client)
     await llm.json("responder", "claude-opus-5-5", "s", "p", SCHEMA)
     assert "effort" not in client.messages.kwargs[0]["output_config"]  # дефолт модели
-    await llm.json("queries", "claude-haiku-5-5", "s", "p", SCHEMA)
+    await llm.json("associations", "claude-haiku-5-5", "s", "p", SCHEMA)
     assert client.messages.kwargs[1]["output_config"]["effort"] == "low"
     await llm.json("filter", "claude-haiku-4-5", "s", "p", SCHEMA)
     assert "effort" not in client.messages.kwargs[2]["output_config"]  # старая модель без effort

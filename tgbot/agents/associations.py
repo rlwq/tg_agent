@@ -1,4 +1,4 @@
-"""Агент-запросы: по переписке составляет короткие запросы к памяти фактов.
+"""Агент-ассоциаций: по переписке составляет короткие запросы к памяти о мире.
 
 Ищет имена, слова не в прямом смысле (клички, местные словечки) и неявные отсылки
 («у меня в унике» от Тимура → «университет, в котором учится Тимур»). Поиск идёт по каждому запросу отдельно.
@@ -10,7 +10,7 @@ from tgbot.agents.common import format_messages_plain, s
 from tgbot.llm import LLM
 from tgbot.models import LLMCall, Message
 
-STEP = "queries"
+STEP = "associations"
 
 SCHEMA = {
     "type": "object",
@@ -19,7 +19,7 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEM = """Ты составляешь запросы к памяти фактов чат-бота, который общается в чате друзей. \
+SYSTEM = """Ты составляешь запросы к памяти о мире чат-бота, который общается в чате друзей. \
 В памяти лежат короткие факты о людях, например «Игнат учится в НГУ», «У Ефима кличка Пончик». \
 Сообщения бота подписаны «Бот». Имена в примерах выдуманные, таких людей в чате нет.
 
@@ -37,7 +37,7 @@ PROMPT = """Текущий разговор (формат «что ответи�
 {new}"""
 
 
-async def run_queries(
+async def run_associations(
     llm: LLM, model: str, messages: list[Message], new_ids: set[str], limit: int
 ) -> tuple[list[str], LLMCall]:
     prompt = PROMPT.format(

@@ -43,14 +43,14 @@ class ShortTermMemory:
 
     @property
     def summary(self) -> str:
-        """Память о чате: один текст, его целиком переписывает агент-память."""
+        """Память о чате: один текст, его целиком переписывает агент памяти о чате."""
         return self.store.get_state("summary", "")
 
     def current_messages(self) -> list[Message]:
         return self.store.messages_from(self.pinned_id)
 
     def memory_reason(self) -> str | None:
-        """Почему пора запускать агента-память (словами для лога), или None, если порог не достигнут."""
+        """Почему пора запускать агента памяти о чате (словами для лога), или None, если порог не достигнут."""
         s = self.settings
         msgs = self.current_messages()
         if len(msgs) > s.memory_max_messages:
@@ -61,7 +61,7 @@ class ShortTermMemory:
         return None
 
     def apply(self, result: MemoryResult, chain_start_id: str | None) -> str:
-        """Проверяет и сохраняет результат агента-памяти. Возвращает описание для читаемого лога."""
+        """Проверяет и сохраняет результат агента памяти о чате. Возвращает описание для читаемого лога."""
         store = self.store
         old_id = self.pinned_id
         # старое закреплённое: если не задано или пропало, считаем началом журнала

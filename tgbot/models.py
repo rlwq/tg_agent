@@ -20,7 +20,7 @@ class Trigger:
 
     kind: TriggerKind
     at: datetime
-    # id первого сообщения свежей цепочки, вызвавшей триггер: агент-память не может закрепить позже него
+    # id первого сообщения свежей цепочки, вызвавшей триггер: агент памяти о чате не может закрепить позже него
     chain_start_id: str | None = None
     chain_len: int = 0
     pause_s: float | None = None

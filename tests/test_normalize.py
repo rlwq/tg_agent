@@ -2,7 +2,7 @@
 
 from tests.fakes import FakeLLM
 from tgbot.config import Settings
-from tgbot.memory.long_term import HashEmbedder, LongTermMemory
+from tgbot.memory.world import HashEmbedder, WorldMemory
 from tgbot.normalize import batches, normalize
 from tgbot.storage import Store
 
@@ -11,30 +11,30 @@ COMPOUND = "Ефим Котов (пончик) учится в НГУ, как И
 
 def make(*texts):
     s = Settings(duplicate_threshold=0.999)
-    ltm = LongTermMemory(Store(":memory:"), HashEmbedder(), s)
+    world_memory = WorldMemory(Store(":memory:"), HashEmbedder(), s)
     for t in texts:
-        ltm.add(t)
-    return ltm
+        world_memory.add(t)
+    return world_memory
 
 
 def test_batches_cover_all_facts_once():
-    ltm = make(COMPOUND, "Игнат учится в НГУ", "У Вовы дача", "Вова любит шашлык", "Тимур болеет за ЦСКА")
-    groups = batches(ltm, 2)
+    world_memory = make(COMPOUND, "Игнат учится в НГУ", "У Вовы дача", "Вова любит шашлык", "Тимур болеет за ЦСКА")
+    groups = batches(world_memory, 2)
     ids = [f.id for g in groups for f in g]
     assert sorted(ids) == ["f1", "f2", "f3", "f4", "f5"] and len(ids) == len(set(ids))
     assert all(len(g) <= 2 for g in groups)
-    assert [f.id for f in batches(ltm, 20)[0]][0] == "f1" and len(batches(ltm, 20)) == 1
+    assert [f.id for f in batches(world_memory, 20)[0]][0] == "f1" and len(batches(world_memory, 20)) == 1
 
 
 async def test_normalize_splits_compound_fact(capsys):
-    ltm = make(COMPOUND, "Игнат учится в НГУ")
+    world_memory = make(COMPOUND, "Игнат учится в НГУ")
     llm = FakeLLM({"chronicler": [{"changes": [
         {"action": "update", "fact": 1, "text": "У Ефима Котова кличка Пончик"},
         {"action": "add", "fact": 0, "text": "Ефим Котов учится в НГУ"},
         {"action": "add", "fact": 0, "text": "Ефим Котов и Игнат учатся вместе"},
     ]}]}, strict=True)
-    await normalize(ltm, llm, "haiku", 20, dry_run=False)
-    assert sorted(f.text for f, _ in ltm.store.all_facts()) == [
+    await normalize(world_memory, llm, "haiku", 20, dry_run=False)
+    assert sorted(f.text for f, _ in world_memory.store.all_facts()) == [
         "Ефим Котов и Игнат учатся вместе", "Ефим Котов учится в НГУ",
         "Игнат учится в НГУ", "У Ефима Котова кличка Пончик",
     ]
@@ -45,15 +45,15 @@ async def test_normalize_splits_compound_fact(capsys):
 
 
 async def test_dry_run_writes_nothing(capsys):
-    ltm = make(COMPOUND)
+    world_memory = make(COMPOUND)
     llm = FakeLLM({"chronicler": [{"changes": [{"action": "delete", "fact": 1, "text": ""}]}]})
-    await normalize(ltm, llm, "haiku", 20, dry_run=True)
-    assert [f.text for f, _ in ltm.store.all_facts()] == [COMPOUND]
+    await normalize(world_memory, llm, "haiku", 20, dry_run=True)
+    assert [f.text for f, _ in world_memory.store.all_facts()] == [COMPOUND]
     assert f"− «{COMPOUND}»" in capsys.readouterr().out
 
 
 async def test_failed_batch_is_skipped(capsys):
-    ltm = make(COMPOUND)
-    await normalize(ltm, FakeLLM({"chronicler": [RuntimeError("500")]}), "haiku", 20, dry_run=False)
+    world_memory = make(COMPOUND)
+    await normalize(world_memory, FakeLLM({"chronicler": [RuntimeError("500")]}), "haiku", 20, dry_run=False)
     assert "ОШИБКА · ошибка API: RuntimeError: 500 · пачка пропущена" in capsys.readouterr().out
-    assert len(ltm.store.all_facts()) == 1
+    assert len(world_memory.store.all_facts()) == 1

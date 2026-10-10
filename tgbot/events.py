@@ -24,7 +24,7 @@ class BotStarted:
     username: str
     chat_id: int
     models: dict[str, str]  # агент → модель
-    memory_max_messages: int  # порог агента-памяти по числу сообщений
+    memory_max_messages: int  # порог агента памяти о чате по числу сообщений
 
 
 @dataclass
@@ -61,7 +61,7 @@ class StepDone:
 
 @dataclass
 class MemoryShifted:
-    """Агент-память сократил разговор: повод (порог) и что сделано словами."""
+    """Агент памяти о чате сократил разговор: повод (порог) и что сделано словами."""
 
     n: int
     reason: str
@@ -89,7 +89,7 @@ class FilterDecided:
 
 @dataclass
 class FactsFound:
-    """Запросы агента-ассоциатора и найденные по ним факты. tree: запрос → факты, которые он нашёл
+    """Запросы агента-ассоциаций и найденные по ним факты. tree: запрос → факты, которые он нашёл
     первым (факт, найденный раньше другим запросом, повторно не попадает)."""
 
     n: int
@@ -111,7 +111,7 @@ class BotAction:
 
 @dataclass
 class FactChanged:
-    """Изменение памяти фактов от летописца. kind: add, update, delete — сделано; skipped — код отклонил
+    """Изменение памяти о мире от летописца. kind: add, update, delete — сделано; skipped — код отклонил
     изменение модели; error — не записалось."""
 
     n: int

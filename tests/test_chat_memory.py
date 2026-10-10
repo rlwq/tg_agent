@@ -1,4 +1,4 @@
-"""Тесты агента-памяти: обычный JSON-шаг, промпт с «Сейчас», памятью и разговором по дням."""
+"""Тесты агента памяти о чате: обычный JSON-шаг, промпт с «Сейчас», памятью и разговором по дням."""
 
 from datetime import UTC, datetime
 
@@ -6,7 +6,7 @@ import pytest
 
 from tests.fakes import FakeLLM
 from tgbot.agents.common import now_line
-from tgbot.agents.memory_agent import SCHEMA, SYSTEM, run_memory_agent
+from tgbot.agents.chat_memory import SCHEMA, SYSTEM, run_chat_memory
 from tgbot.models import Message, StepFailed
 
 NOW = datetime(2026, 10, 9, 15, 25, tzinfo=UTC)
@@ -27,8 +27,8 @@ SUMMARY = "Тимур сменил работу (7 окт 10:00)."
 
 
 async def run(answers, summary=SUMMARY, strict=True, **kw):
-    llm = FakeLLM({"memory": answers}, strict=strict)
-    res, call = await run_memory_agent(llm, "cheap", summary, MSGS, keep=15, max_words=300, now=NOW, **kw)
+    llm = FakeLLM({"chat_memory": answers}, strict=strict)
+    res, call = await run_chat_memory(llm, "cheap", summary, MSGS, keep=15, max_words=300, now=NOW, **kw)
     return res, call, llm
 
 
@@ -37,7 +37,7 @@ async def test_result_and_prompt():
     res, call, llm = await run([answer])
     assert res.new_pinned_id == "130"
     assert res.summary == "8 окт 18:40 Тимур и Вова обсуждали матч Спартак — ЦСКА."
-    assert call.step == "memory" and call.parsed == answer
+    assert call.step == "chat_memory" and call.parsed == answer
     c = llm.calls[0]
     assert c["system"] == SYSTEM.format(keep=15, words=300)
     assert "не больше 15 сообщений" in c["system"] and "не больше 300 слов" in c["system"]
@@ -72,9 +72,9 @@ async def test_now_in_chat_timezone(tz):
 
 
 async def test_default_now_is_current_time():
-    llm = FakeLLM({"memory": [{"new_pinned_id": "121", "summary": "матч"}]})
+    llm = FakeLLM({"chat_memory": [{"new_pinned_id": "121", "summary": "матч"}]})
     before = now_line(datetime.now(UTC))
-    await run_memory_agent(llm, "cheap", "", MSGS, keep=15, max_words=300)
+    await run_chat_memory(llm, "cheap", "", MSGS, keep=15, max_words=300)
     after = now_line(datetime.now(UTC))
     first = llm.calls[0]["prompt"].splitlines()[0]
     assert first in (f"Сейчас: {before}", f"Сейчас: {after}")
@@ -87,13 +87,13 @@ async def test_missing_fields_are_empty_strings():
 
 async def test_bad_answer_twice_fails():
     bad = {"new_pinned_id": "121"}  # нет summary
-    llm = FakeLLM({"memory": [bad, bad]}, strict=True)
+    llm = FakeLLM({"chat_memory": [bad, bad]}, strict=True)
     with pytest.raises(StepFailed, match="summary"):
-        await run_memory_agent(llm, "cheap", SUMMARY, MSGS, keep=15, max_words=300, now=NOW)
+        await run_chat_memory(llm, "cheap", SUMMARY, MSGS, keep=15, max_words=300, now=NOW)
     assert len(llm.calls) == 2
 
 
 async def test_retry_after_broken_json():
     res, call, llm = await run(["{не json", {"new_pinned_id": "121", "summary": "матч"}])
     assert res.new_pinned_id == "121" and call.attempts == 2
-    assert llm.steps() == ["memory", "memory"]
+    assert llm.steps() == ["chat_memory", "chat_memory"]

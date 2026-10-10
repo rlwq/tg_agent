@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-AGENTS = ("filter", "memory", "queries", "chronicler", "responder")
+AGENTS = ("filter", "chat_memory", "associations", "chronicler", "responder")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -54,10 +54,10 @@ class Settings:
     # Модель и effort каждого агента. Пустой effort = дефолт модели
     filter_model: str = "claude-haiku-5-5"
     filter_effort: str = "low"
-    memory_model: str = "claude-haiku-5-5"
-    memory_effort: str = ""
-    queries_model: str = "claude-haiku-5-5"
-    queries_effort: str = "low"
+    chat_memory_model: str = "claude-haiku-5-5"
+    chat_memory_effort: str = ""
+    associations_model: str = "claude-haiku-5-5"
+    associations_effort: str = "low"
     chronicler_model: str = "claude-haiku-5-5"
     chronicler_effort: str = ""
     responder_model: str = "claude-opus-5-5"
@@ -70,14 +70,14 @@ class Settings:
     burst_pause_s: float = 17
     burst_n: int = 15
 
-    # Кратковременная память: агент-память запускается, только когда сработал один из порогов
+    # Кратковременная память: агент памяти о чате запускается, только когда сработал один из порогов
     memory_max_messages: int = 40
     memory_max_tokens: int = 3000
     memory_keep_messages: int = 15  # сколько сообщений агент оставляет в текущем разговоре, не больше
     memory_max_words: int = 300  # длина текста памяти о чате, не больше
 
-    # Память фактов и ответчик
-    queries_max: int = 8  # запросов к памяти фактов от агента-запросов, не больше
+    # Память о мире и ответчик
+    queries_max: int = 8  # запросов к памяти о мире от агента-ассоциаций, не больше
     search_per_query_k: int = 3  # фактов на один запрос
     search_k: int = 30  # фактов всего, не больше
     # add летописца заменяет старый факт новым только при почти одинаковом тексте. У multilingual-e5 косинусы
@@ -101,7 +101,10 @@ class Settings:
         for agent in AGENTS:
             for field in ("model", "effort"):
                 key = f"{agent}_{field}"
-                setattr(s, key, env.get(key.upper(), getattr(s, key)).strip())
+                old = {"associations": "QUERIES", "chat_memory": "MEMORY"}.get(agent)  # прежние имена агентов
+                old = f"{old}_{field}".upper() if old else None
+                value = env.get(key.upper(), env.get(old, getattr(s, key)) if old else getattr(s, key))
+                setattr(s, key, value.strip())
             effort = getattr(s, f"{agent}_effort")
             if effort and effort not in EFFORTS:
                 raise ValueError(f"{agent.upper()}_EFFORT={effort}: допустимо {', '.join(EFFORTS)} или пусто")

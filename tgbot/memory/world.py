@@ -1,4 +1,4 @@
-"""Память фактов: короткие факты, гибридный поиск (эмбеддинги + BM25, слияние RRF)."""
+"""Память о мире: короткие факты, гибридный поиск (эмбеддинги + BM25, слияние RRF)."""
 
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def bm25_ranking(query: str, texts: list[str]) -> list[int]:
     return sorted(hits, key=lambda i: (-scores[i], i))
 
 
-class LongTermMemory:
+class WorldMemory:
     def __init__(self, store: Store, embedder: Embedder, settings: Settings):
         self.store = store
         self.embedder = embedder

@@ -10,8 +10,8 @@ from typing import Protocol
 
 from .agents.chronicler import ChronicleResult, run_chronicler
 from .agents.filter import run_filter
-from .agents.memory_agent import run_memory_agent
-from .agents.queries import run_queries
+from .agents.chat_memory import run_chat_memory
+from .agents.associations import run_associations
 from .agents.responder import run_responder
 from .config import Settings
 from .cyclelog import CycleLog, msg_ref, quote
@@ -20,7 +20,7 @@ from .events import (
     MemoryShifted, StepDone, StepStarted, emit,
 )
 from .llm import LLM
-from .memory.long_term import LongTermMemory
+from .memory.world import WorldMemory
 from .memory.short_term import ShortTermMemory
 from .models import Fact, Message, StepFailed, Trigger
 from .storage import Store
@@ -55,7 +55,7 @@ class Orchestrator:
         settings: Settings,
         store: Store,
         stm: ShortTermMemory,
-        ltm: LongTermMemory,
+        world_memory: WorldMemory,
         llm: LLM,
         chat: ChatPort,
         logs_dir: Path,
@@ -63,7 +63,7 @@ class Orchestrator:
         self.s = settings
         self.store = store
         self.stm = stm
-        self.ltm = ltm
+        self.world_memory = world_memory
         self.llm = llm
         self.chat = chat
         self.logs_dir = logs_dir
@@ -139,25 +139,25 @@ class Orchestrator:
 
         new_ids = self._new_ids()
 
-        # 3. Агент-память: только когда сработал порог (много сообщений или много токенов)
+        # 3. Агент памяти о чате: только когда сработал порог (много сообщений или много токенов)
         reason = self.stm.memory_reason()
         if reason:
-            started("memory", self.s.memory_model)
+            started("chat_memory", self.s.chat_memory_model)
             try:
                 before = self.stm.current_messages()
-                mem, call = await run_memory_agent(
-                    self.llm, self.s.memory_model, self.stm.summary, before,
+                mem, call = await run_chat_memory(
+                    self.llm, self.s.chat_memory_model, self.stm.summary, before,
                     self.s.memory_keep_messages, self.s.memory_max_words,
                 )
-                done("memory", [call])
+                done("chat_memory", [call])
                 desc = self.stm.apply(mem, trigger.chain_start_id)
-                clog.step("агент-память", desc, f"повод: {reason}")
+                clog.step("агент памяти о чате", desc, f"повод: {reason}")
                 left = len(self.stm.current_messages())
                 emit(MemoryShifted(n, reason, desc, cut=len(before) - left, left=left,
                                    words=len(self.stm.summary.split())))
             except StepFailed as e:
-                done("memory", e.calls, e.reason)
-                clog.error("агент-память", e.reason + " · разговор не сокращён")
+                done("chat_memory", e.calls, e.reason)
+                clog.error("агент памяти о чате", e.reason + " · разговор не сокращён")
         messages = self.stm.current_messages()
         emit(ContextReady(n, messages, new_ids, self.stm.summary))
 
@@ -174,22 +174,22 @@ class Orchestrator:
         clog.step("фильтр", "дальше" if passed else "молчим")
         emit(FilterDecided(n, passed))
 
-        # 5. skip: без агента-памяти цикл занимает две строки, заголовок и фильтр
+        # 5. skip: без агента памяти о чате цикл занимает две строки, заголовок и фильтр
         if not passed:
             return finish(compact=not reason)
         self._start_typing()  # фильтр одобрил: в чате видно, что бот пишет, пока работают агенты
 
-        # 6. Агент-запросы: что искать в памяти фактов
+        # 6. Агент-ассоциаций: что искать в памяти о мире
         queries: list[str] = []
-        started("queries", self.s.queries_model)
+        started("associations", self.s.associations_model)
         try:
-            queries, call = await run_queries(
-                self.llm, self.s.queries_model, messages, new_ids, self.s.queries_max
+            queries, call = await run_associations(
+                self.llm, self.s.associations_model, messages, new_ids, self.s.queries_max
             )
-            done("queries", [call])
+            done("associations", [call])
             clog.step("запросы", self._queries_line(queries))
         except StepFailed as e:
-            done("queries", e.calls, e.reason)
+            done("associations", e.calls, e.reason)
             clog.error("запросы", e.reason + " · ищем по тексту разговора")
         per_query = self.s.search_per_query_k
         if not queries:  # запасной вариант: один запрос по тексту разговора, ему весь лимит фактов
@@ -224,7 +224,7 @@ class Orchestrator:
             return None
 
         async def chronicle() -> list[str]:
-            """Летописец: что записать в память фактов, по найденным фактам. Возвращает строки читаемого лога."""
+            """Летописец: что записать в память о мире, по найденным фактам. Возвращает строки читаемого лога."""
             started("chronicler", self.s.chronicler_model)
             try:
                 result = await run_chronicler(self.llm, self.s.chronicler_model, facts, messages, new_ids)
@@ -232,7 +232,7 @@ class Orchestrator:
                 done("chronicler", e.calls, e.reason)
                 return [f"ОШИБКА · {e.reason} · память не изменена"]
             done("chronicler", [result.call])
-            return await write_facts(self.ltm, n, result)
+            return await write_facts(self.world_memory, n, result)
 
         # 8. Ответчик и летописец параллельно. Летописцу нужны новые сообщения людей: в перезапуске после
         # склеенных триггеров их может не быть
@@ -288,7 +288,7 @@ class Orchestrator:
         tree: list[tuple[str, list[Fact]]] = []
         for q, k in plan:
             new = []
-            for f in self.ltm.search(q, k):
+            for f in self.world_memory.search(q, k):
                 if f.id not in found and len(found) < self.s.search_k:
                     found[f.id] = f
                     new.append(f)
@@ -311,8 +311,8 @@ class Orchestrator:
         return f"{len(facts)} {plural(len(facts), 'факт', 'факта', 'фактов')}: {shown}{rest}"
 
 
-async def write_facts(ltm: LongTermMemory, n: int, result: ChronicleResult) -> list[str]:
-    """Изменения летописца в память фактов по порядку, строки читаемого лога. Каждое изменение уходит
+async def write_facts(world_memory: WorldMemory, n: int, result: ChronicleResult) -> list[str]:
+    """Изменения летописца в память о мире по порядку, строки читаемого лога. Каждое изменение уходит
     и в панель событием FactChanged (n — номер цикла)."""
     lines: list[str] = []
     for ch in result.changes:
@@ -322,7 +322,7 @@ async def write_facts(ltm: LongTermMemory, n: int, result: ChronicleResult) -> l
             continue
         try:
             if ch.action == "add":  # очень похожий известный факт не дублируется: его текст заменяется новым
-                fact, old = await asyncio.to_thread(ltm.upsert, ch.text)
+                fact, old = await asyncio.to_thread(world_memory.upsert, ch.text)
                 if old is None:
                     lines.append(f"+ {quote(fact.text)}")
                     emit(FactChanged(n, "add", fact.text))
@@ -334,12 +334,12 @@ async def write_facts(ltm: LongTermMemory, n: int, result: ChronicleResult) -> l
             elif ch.action == "update":
                 if ch.text == ch.fact.text:  # тот же текст: менять нечего
                     continue
-                if await asyncio.to_thread(ltm.update, ch.fact.id, ch.text):
+                if await asyncio.to_thread(world_memory.update, ch.fact.id, ch.text):
                     lines.append(f"~ {quote(ch.text)} (было {quote(ch.fact.text)})")
                     emit(FactChanged(n, "update", ch.text, old=ch.fact.text))
                 else:
                     lines.append(f"~ {ch.fact.id} не найден")
-            elif await asyncio.to_thread(ltm.delete, ch.fact.id):
+            elif await asyncio.to_thread(world_memory.delete, ch.fact.id):
                 lines.append(f"− {quote(ch.fact.text)}")
                 emit(FactChanged(n, "delete", ch.fact.text))
             else:
