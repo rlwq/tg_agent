@@ -117,6 +117,20 @@ class LongTermMemory:
         text_rank = bm25_ranking(query, [f.text for f in facts])
         return [facts[i] for i in _rrf([vec_rank, text_rank])[:k]]
 
+    def search_scored(self, query: str, k: int | None = None) -> list[tuple[Fact, float]]:
+        """То же, что search (порядок гибридный, как у бота), плюс косинусная близость каждого факта к запросу."""
+        k = self.settings.search_k if k is None else k
+        items = self.store.all_facts()
+        if not items or k <= 0:
+            return []
+        facts = [f for f, _ in items]
+        matrix = np.array([e for _, e in items], dtype=np.float64)
+        qv = np.array(self.embedder.embed([query], kind="query")[0], dtype=np.float64)
+        cos = matrix @ qv
+        vec_rank = sorted(range(len(facts)), key=lambda i: (-cos[i], i))
+        text_rank = bm25_ranking(query, [f.text for f in facts])
+        return [(facts[i], float(cos[i])) for i in _rrf([vec_rank, text_rank])[:k]]
+
     def add(self, text: str) -> tuple[Fact, Fact | None]:
         """Добавляет факт. Второй элемент — самый похожий старый факт, если косинус ≥ порога (дубль)."""
         emb = self.embedder.embed([text], kind="passage")[0]
@@ -139,6 +153,8 @@ class LongTermMemory:
             best = int(np.argmax(cos))
             if cos[best] >= self.settings.duplicate_threshold:
                 old = items[best][0]
+                if old.text == text:  # такой факт уже есть: ничего не меняем
+                    return old, old
                 return self.store.update_fact(old.id, text, emb), old
         return self.store.add_fact(text, emb), None
 

@@ -3,3 +3,5 @@ __pycache__
 data
 .venv
 *.egg-info
+env/*.env
+.env.bak

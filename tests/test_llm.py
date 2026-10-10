@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fakes import FakeLLM
-from tgbot.llm import CACHE_READ, PRICES, AnthropicLLM, InvalidOutput, cost_usd, parse_json, validate
+from tgbot.llm import CACHE_READ, MAX_OUTPUT, PRICES, AnthropicLLM, InvalidOutput, cost_usd, parse_json, validate
 from tgbot.models import LLMCall, StepFailed
 
 SCHEMA = {
@@ -144,6 +144,22 @@ class StubMessages:
             raise r
         return r
 
+    def stream(self, **kwargs):
+        messages = self
+
+        class Stream:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def get_final_message(self):
+                kwargs["streamed"] = True
+                return await messages.create(**kwargs)
+
+        return Stream()
+
 
 def stub_client(*responses):
     return SimpleNamespace(messages=StubMessages(responses))
@@ -161,6 +177,17 @@ def resp(text, stop_reason="end_turn", thinking=True, stop_details=None, inp=100
 
 
 OK = json.dumps(GOOD)
+
+
+async def test_big_max_tokens_go_through_stream():
+    # без стрима SDK отказывает в запросах с большим max_tokens; летописец идёт без лимита (MAX_OUTPUT)
+    client = stub_client(resp(OK), resp(OK))
+    llm = AnthropicLLM(client)
+    call = await llm.json("chronicler", "claude-haiku-5-5", "SYS", "P", SCHEMA, max_tokens=MAX_OUTPUT)
+    assert call.parsed == GOOD
+    await llm.json("filter", "claude-haiku-5-5", "SYS", "P", SCHEMA, max_tokens=4000)
+    assert client.messages.kwargs[0]["streamed"] and client.messages.kwargs[0]["max_tokens"] == MAX_OUTPUT
+    assert "streamed" not in client.messages.kwargs[1]
 
 
 async def test_anthropic_request_shape_and_cache():

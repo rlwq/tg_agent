@@ -21,7 +21,7 @@ def env(monkeypatch):
 
 
 def test_agents():
-    assert AGENTS == ("filter", "memory", "queries", "responder")
+    assert AGENTS == ("filter", "memory", "queries", "chronicler", "responder")
 
 
 def test_defaults(env):
@@ -31,10 +31,11 @@ def test_defaults(env):
     assert s.filter_model == "claude-haiku-5-5" and s.filter_effort == "low"
     assert s.memory_model == "claude-haiku-5-5" and s.memory_effort == ""
     assert s.queries_model == "claude-haiku-5-5" and s.queries_effort == "low"
+    assert s.chronicler_model == "claude-haiku-5-5" and s.chronicler_effort == ""
     assert s.responder_model == "claude-opus-5-5" and s.responder_effort == ""
     assert s.effort_by_step() == {"filter": "low", "queries": "low"}
     assert (s.memory_max_messages, s.memory_max_tokens, s.memory_keep_messages, s.memory_max_words) == (40, 3000, 15, 300)
-    assert (s.queries_max, s.search_per_query_k, s.search_k) == (8, 3, 10)
+    assert (s.queries_max, s.search_per_query_k, s.search_k) == (8, 3, 30)
     for gone in ("cheap_model", "recent_for_responder", "safety_max_messages", "safety_max_tokens"):
         assert not hasattr(s, gone)
 
@@ -79,3 +80,18 @@ def test_invalid_timezone(env):
     env.setenv("TIMEZONE", "../etc/passwd")
     with pytest.raises(ValueError, match="TIMEZONE"):
         Settings.from_env()
+
+
+def test_load_env_reads_three_files(tmp_path, env, monkeypatch):
+    from tgbot.config import load_env
+
+    d = tmp_path / "env"
+    d.mkdir()
+    (d / "secrets.env").write_text("TELEGRAM_BOT_TOKEN=123:abc\n", encoding="utf-8")
+    (d / "telegram.env").write_text("CHAT_ID=-100500\nADMIN_ID=7\n", encoding="utf-8")
+    (d / "models.env").write_text("RESPONDER_MODEL=claude-sonnet-5-5\n", encoding="utf-8")
+    monkeypatch.delenv("ADMIN_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert [p.name for p in load_env(d)] == ["secrets.env", "telegram.env", "models.env"]
+    s = Settings.from_env()
+    assert (s.telegram_token, s.chat_id, s.admin_id, s.responder_model) == ("123:abc", -100500, 7, "claude-sonnet-5-5")

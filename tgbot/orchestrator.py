@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
 
+from .agents.chronicler import ChronicleResult, run_chronicler
 from .agents.filter import run_filter
 from .agents.memory_agent import run_memory_agent
 from .agents.queries import run_queries
@@ -15,7 +16,7 @@ from .agents.responder import run_responder
 from .config import Settings
 from .cyclelog import CycleLog, msg_ref, quote
 from .events import (
-    BotAction, ChatMessage, ContextReady, CycleFinished, CycleStarted, FactsFound, FilterDecided,
+    BotAction, ChatMessage, ContextReady, CycleFinished, CycleStarted, FactChanged, FactsFound, FilterDecided,
     MemoryShifted, StepDone, StepStarted, emit,
 )
 from .llm import LLM
@@ -135,21 +136,24 @@ class Orchestrator:
         if reason:
             started("memory", self.s.memory_model)
             try:
+                before = self.stm.current_messages()
                 mem, call = await run_memory_agent(
-                    self.llm, self.s.memory_model, self.stm.summary, self.stm.current_messages(),
+                    self.llm, self.s.memory_model, self.stm.summary, before,
                     self.s.memory_keep_messages, self.s.memory_max_words,
                 )
                 done("memory", [call])
                 desc = self.stm.apply(mem, trigger.chain_start_id)
                 clog.step("агент-память", desc, f"повод: {reason}")
-                emit(MemoryShifted(n, reason, desc))
+                left = len(self.stm.current_messages())
+                emit(MemoryShifted(n, reason, desc, cut=len(before) - left, left=left,
+                                   words=len(self.stm.summary.split())))
             except StepFailed as e:
                 done("memory", e.calls, e.reason)
                 clog.error("агент-память", e.reason + " · разговор не сокращён")
         messages = self.stm.current_messages()
         emit(ContextReady(n, messages, new_ids, self.stm.summary))
 
-        # 4. Фильтр
+        # 4. Фильтр: запускать ли цикл целиком (есть что ответить или что запомнить) или ждать новых сообщений
         started("filter", self.s.filter_model)
         try:
             flt, call = await run_filter(self.llm, self.s.filter_model, messages, new_ids)
@@ -182,23 +186,53 @@ class Orchestrator:
         if not queries:  # запасной вариант: один запрос по тексту разговора, ему весь лимит фактов
             queries, per_query = ["\n".join(m.text for m in messages)], self.s.search_k
 
-        # 7. Поиск: по каждому запросу отдельно, без повторов
-        facts = await asyncio.to_thread(self._search, queries, per_query)
+        # 7. Поиск: по каждому запросу отдельно, без повторов. Первыми — авторы новых сообщений: кто пишет,
+        # должно быть известно ответчику и летописцу, даже если сообщение не о нём самом
+        authors = self._authors(messages, new_ids)
+        plan = [(a, self.s.search_per_query_k) for a in authors] + [(q, per_query) for q in queries if q not in authors]
+        facts, tree = await asyncio.to_thread(self._search, plan)
+        tree = [(f"автор: {q}" if i < len(authors) else q, fs) for i, (q, fs) in enumerate(tree)]  # для панели
         clog.step("поиск", self._facts_line(facts))
-        clog.data("search", {"queries": queries, "found": [{"id": f.id, "text": f.text} for f in facts]})
-        emit(FactsFound(n, queries, facts))
+        clog.data("search", {
+            "authors": authors, "queries": queries, "found": [{"id": f.id, "text": f.text} for f in facts],
+            "by_query": [{"query": q, "found": [f.id for f in fs]} for q, fs in tree],
+        })
+        emit(FactsFound(n, [q for q, _ in plan], facts, tree))
 
-        # 8. Ответчик: один вызов модели, действия выполняются по порядку (в чат или в долгую память)
-        started("responder", self.s.responder_model)
-        try:
-            run = await run_responder(
-                self.llm, self.s.responder_model, self.stm.summary, facts, messages, new_ids, tools
-            )
+        async def respond() -> str | None:
+            """Ответчик: один вызов модели, действия в чате по порядку. Возвращает ошибку шага."""
+            started("responder", self.s.responder_model)
+            try:
+                run = await run_responder(
+                    self.llm, self.s.responder_model, self.stm.summary, facts, messages, new_ids, tools
+                )
+            except StepFailed as e:
+                done("responder", e.calls, e.reason)
+                return e.reason
             done("responder", run.calls)
-            tools.write(clog)
-        except StepFailed as e:
-            done("responder", e.calls, e.reason)
-            tools.write(clog, failed=e.reason)
+            return None
+
+        async def chronicle() -> list[str]:
+            """Летописец: что записать в долгую память, по найденным фактам. Возвращает строки читаемого лога."""
+            started("chronicler", self.s.chronicler_model)
+            try:
+                result = await run_chronicler(self.llm, self.s.chronicler_model, facts, messages, new_ids)
+            except StepFailed as e:
+                done("chronicler", e.calls, e.reason)
+                return [f"ОШИБКА · {e.reason} · память не изменена"]
+            done("chronicler", [result.call])
+            return await write_facts(self.ltm, n, result)
+
+        # 8. Ответчик и летописец параллельно. Летописцу нужны новые сообщения людей: в перезапуске после
+        # склеенных триггеров их может не быть
+        jobs = {"responder": respond()}
+        if new_ids:
+            jobs["chronicler"] = chronicle()
+        out = dict(zip(jobs, await asyncio.gather(*jobs.values())))
+        if "responder" in out:
+            tools.write(clog, failed=out["responder"])
+        if "chronicler" in out:
+            clog.step("летописец", *out["chronicler"])
         return finish()
 
     def _new_ids(self) -> set[str]:
@@ -212,12 +246,24 @@ class Orchestrator:
             self.store.set_state("last_seen_id", fresh[-1].id)
         return {m.id for m in fresh if not m.is_bot}
 
-    def _search(self, queries: list[str], per_query: int) -> list[Fact]:
+    @staticmethod
+    def _authors(messages: list[Message], new_ids: set[str]) -> list[str]:
+        """Имена авторов необработанных сообщений, без повторов, в порядке появления."""
+        return list(dict.fromkeys(m.author for m in messages if m.id in new_ids and not m.is_bot))
+
+    def _search(self, plan: list[tuple[str, int]]) -> tuple[list[Fact], list[tuple[str, list[Fact]]]]:
+        """По каждому запросу (запрос, сколько фактов) — факты без повторов (не больше search_k)
+        и дерево: запрос → факты, которые он нашёл первым."""
         found: dict[str, Fact] = {}
-        for q in queries:
-            for f in self.ltm.search(q, per_query):
-                found.setdefault(f.id, f)
-        return list(found.values())[: self.s.search_k]
+        tree: list[tuple[str, list[Fact]]] = []
+        for q, k in plan:
+            new = []
+            for f in self.ltm.search(q, k):
+                if f.id not in found and len(found) < self.s.search_k:
+                    found[f.id] = f
+                    new.append(f)
+            tree.append((q, new))
+        return list(found.values()), tree
 
     @staticmethod
     def _queries_line(queries: list[str]) -> str:
@@ -235,8 +281,47 @@ class Orchestrator:
         return f"{len(facts)} {plural(len(facts), 'факт', 'факта', 'фактов')}: {shown}{rest}"
 
 
+async def write_facts(ltm: LongTermMemory, n: int, result: ChronicleResult) -> list[str]:
+    """Изменения летописца в долгую память по порядку, строки читаемого лога. Каждое изменение уходит
+    и в панель событием FactChanged (n — номер цикла)."""
+    lines: list[str] = []
+    for ch in result.changes:
+        if ch.action == "skipped":
+            lines.append(f"поправка: {ch.text}")
+            emit(FactChanged(n, "skipped", ch.text))
+            continue
+        try:
+            if ch.action == "add":  # очень похожий известный факт не дублируется: его текст заменяется новым
+                fact, old = await asyncio.to_thread(ltm.upsert, ch.text)
+                if old is None:
+                    lines.append(f"+ {quote(fact.text)}")
+                    emit(FactChanged(n, "add", fact.text))
+                elif old.text == fact.text:  # уже есть слово в слово: это не изменение
+                    continue
+                else:
+                    lines.append(f"~ {quote(fact.text)} (было {quote(old.text)})")
+                    emit(FactChanged(n, "update", fact.text, old=old.text))
+            elif ch.action == "update":
+                if ch.text == ch.fact.text:  # тот же текст: менять нечего
+                    continue
+                if await asyncio.to_thread(ltm.update, ch.fact.id, ch.text):
+                    lines.append(f"~ {quote(ch.text)} (было {quote(ch.fact.text)})")
+                    emit(FactChanged(n, "update", ch.text, old=ch.fact.text))
+                else:
+                    lines.append(f"~ {ch.fact.id} не найден")
+            elif await asyncio.to_thread(ltm.delete, ch.fact.id):
+                lines.append(f"− {quote(ch.fact.text)}")
+                emit(FactChanged(n, "delete", ch.fact.text))
+            else:
+                lines.append(f"− {ch.fact.id} не найден")
+        except Exception as e:
+            lines.append(f"ОШИБКА · {ch.action}: {type(e).__name__}: {e}")
+            emit(FactChanged(n, "error", f"{ch.action} не записалось: {type(e).__name__}: {e}"))
+    return lines or ["ничего нового"]
+
+
 class _Actions:
-    """Исполнитель действий ответчика: действие сразу в чат или в долгую память, строки читаемого лога
+    """Исполнитель действий ответчика: действие сразу в чат, строки читаемого лога
     копятся в порядке выполнения (docs/agents/responder.md, «Читаемый лог»). Каждое действие уходит
     и в панель событием BotAction."""
 
@@ -290,39 +375,6 @@ class _Actions:
         self.chat_actions += 1
         self.lines.append(("ответчик", f"react {emoji}{self._ref(message_id)}"))
         emit(BotAction(self.n, "react", emoji, self.o.store.get_message(message_id)))
-
-    async def remember_add(self, text: str) -> Fact:
-        """Очень похожий известный факт не дублируется: его текст заменяется новым."""
-        fact, old = await self._mem("add", self.o.ltm.upsert, text)
-        if old is None:
-            self.lines.append(("запомнить", f"+ {quote(fact.text)}"))
-        else:
-            self.lines.append(("запомнить", f"~ {fact.id} {quote(fact.text)} (было {quote(old.text)})"))
-        emit(BotAction(self.n, "remember", f"«{fact.text}»" + (f" (было «{old.text}»)" if old else "")))
-        return fact
-
-    async def remember_update(self, id: str, text: str) -> Fact | None:
-        fact = await self._mem("update", self.o.ltm.update, id, text)
-        self.lines.append(("запомнить", f"~ {id} {quote(text)}" if fact else f"~ {id} не найден"))
-        if fact:
-            emit(BotAction(self.n, "remember", f"исправил «{text}»"))
-        return fact
-
-    async def remember_delete(self, id: str) -> bool:
-        old = self.o.ltm.get(id)
-        ok = await self._mem("delete", self.o.ltm.delete, id)
-        self.lines.append(("запомнить", f"− {quote(old.text)}" if ok and old else f"− {id} не найден"))
-        if ok and old:
-            emit(BotAction(self.n, "remember", f"удалил «{old.text}»"))
-        return ok
-
-    async def _mem(self, op: str, fn, *args):
-        try:
-            return await asyncio.to_thread(fn, *args)
-        except Exception as e:
-            self.lines.append(("запомнить", f"ОШИБКА · {op}: {type(e).__name__}: {e}"))
-            emit(BotAction(self.n, "error", f"память: {op} не записалось: {type(e).__name__}: {e}"))
-            raise
 
     def note(self, text: str) -> None:
         self.lines.append(("ответчик", f"поправка: {text}"))

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from tgbot.models import LLMCall, StepFailed
 
@@ -202,6 +202,10 @@ def supports_effort(model: str) -> bool:
 DEFAULT_EFFORT = {"filter": "low", "queries": "low"}
 
 CACHE = {"type": "ephemeral"}  # 5 минут; каждое чтение продлевает
+# Потолок ответа модели: «без лимита» для шагов, где модель может долго думать (thinking входит в max_tokens).
+# Платится только то, что реально потрачено. С таким max_tokens SDK требует стриминг, см. STREAM_FROM
+MAX_OUTPUT = 64000
+STREAM_FROM = 16000  # с этого max_tokens запрос идёт стримом: без него SDK отказывает в долгих запросах
 MAX_CACHED_PARTS = 3  # всего точек кеша не больше 4: system и до трёх частей prompt
 
 
@@ -209,12 +213,13 @@ class AnthropicLLM(BaseLLM):
     """Вызов через AsyncAnthropic с output_config.format (json_schema).
 
     `effort` задаёт уровень по имени шага (по умолчанию DEFAULT_EFFORT); шаг без записи
-    идёт с дефолтом модели. Для моделей без поддержки effort он не передаётся.
+    идёт с дефолтом модели. Можно передать функцию, возвращающую такой словарь: тогда уровень читается
+    на каждом вызове (так настройки из панели применяются без перезапуска). Для моделей без поддержки effort он не передаётся.
     Thinking не трогаем: у новых моделей он адаптивный по умолчанию, отключать
     его у Opus 5.5 нельзя. Prefill не используем.
     """
 
-    def __init__(self, client: Any, effort: dict[str, str] | None = None):
+    def __init__(self, client: Any, effort: dict[str, str] | Callable[[], dict[str, str]] | None = None):
         self.client = client  # anthropic.AsyncAnthropic
         self.effort = DEFAULT_EFFORT if effort is None else effort
 
@@ -222,7 +227,7 @@ class AnthropicLLM(BaseLLM):
         self, step: str, model: str, system: str, parts: list[str], schema: dict, max_tokens: int
     ) -> Completion:
         output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
-        effort = self.effort.get(step)
+        effort = (self.effort() if callable(self.effort) else self.effort).get(step)
         if effort and supports_effort(model):
             output_config["effort"] = effort
         cached = set(range(len(parts) - 1)[:MAX_CACHED_PARTS])
@@ -230,13 +235,18 @@ class AnthropicLLM(BaseLLM):
             {"type": "text", "text": p, **({"cache_control": CACHE} if i in cached else {})}
             for i, p in enumerate(parts)
         ]
-        resp = await self.client.messages.create(
+        kwargs = dict(
             model=model,
             max_tokens=max_tokens,
             system=[{"type": "text", "text": system, "cache_control": CACHE}],
             messages=[{"role": "user", "content": content}],
             output_config=output_config,
         )
+        if max_tokens >= STREAM_FROM:
+            async with self.client.messages.stream(**kwargs) as stream:
+                resp = await stream.get_final_message()
+        else:
+            resp = await self.client.messages.create(**kwargs)
         usage = getattr(resp, "usage", None)
         # текст ответа: только text-блоки, thinking пропускаем
         raw = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")

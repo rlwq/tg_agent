@@ -9,6 +9,7 @@ from aiogram.types import Message as TgMessage
 from aiogram.types import ReactionTypeEmoji, ReplyParameters
 
 from .models import Message
+from .storage import Store
 
 
 def author_name(tg: TgMessage) -> str:
@@ -34,15 +35,48 @@ def message_text(tg: TgMessage) -> str:
     return "[сообщение]"
 
 
-def to_message(tg: TgMessage, bot_id: int) -> Message:
+def to_message(tg: TgMessage, bot_id: int, author: str | None = None) -> Message:
+    """author — как показывать автора агентам (имя из /name); по умолчанию подпись в Telegram."""
     return Message(
         id=str(tg.message_id),
-        author=author_name(tg),
+        author=author or author_name(tg),
         text=message_text(tg),
         ts=tg.date.astimezone(UTC),
         reply_to=str(tg.reply_to_message.message_id) if tg.reply_to_message else None,
         is_bot=bool(tg.from_user and tg.from_user.id == bot_id),
+        author_tag=((tg.from_user.username or "").lower() or None) if tg.from_user else None,
     )
+
+
+NAME_USAGE = ("/name @ник Имя — как бот будет звать участника\n"
+              "/name Имя — себя, или того, на чьё сообщение отвечаешь\n"
+              "/name — список имён")
+
+
+def name_command(store: Store, tg: TgMessage, args: str | None, admin_id: int) -> str:
+    """Команда /name: имя участника вместо подписи в Telegram, по нику. Только для админа (ADMIN_ID в .env).
+    Возвращает ответ бота."""
+    sender = tg.from_user.id if tg.from_user else None
+    if not admin_id:
+        return f"команда выключена: впиши в .env ADMIN_ID={sender or '<твой id>'} и перезапусти бота"
+    if sender != admin_id:
+        return "имена задаёт только админ"
+    args = (args or "").strip()
+    if not args:
+        rows = store.names()
+        return "\n".join(f"@{tag} — {name}" for tag, name in rows) if rows else "имён пока нет\n\n" + NAME_USAGE
+    first, _, rest = args.partition(" ")
+    if first.startswith("@"):
+        tag, name = first, rest.strip()
+    else:  # себе или автору сообщения, на которое отвечают
+        target = tg.reply_to_message.from_user if tg.reply_to_message and tg.reply_to_message.from_user else tg.from_user
+        if not target or not target.username:
+            return "у него нет ника в Telegram, задать имя не получится"
+        tag, name = "@" + target.username, args
+    if not name or len(name) > 40:
+        return NAME_USAGE
+    n = store.set_name(tag, name)
+    return f"ок, {tag} теперь {name}" + (f" (переименовал {n} сообщ. в истории)" if n else "")
 
 
 class TelegramChat:

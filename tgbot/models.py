@@ -34,6 +34,7 @@ class Message:
     ts: datetime
     reply_to: str | None = None
     is_bot: bool = False
+    author_tag: str | None = None  # ник автора в Telegram без @: по нему /name переименовывает его сообщения
 
 
 @dataclass

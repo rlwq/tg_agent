@@ -17,6 +17,17 @@ log = logging.getLogger("tgbot.events")
 
 
 @dataclass
+class BotStarted:
+    """Бот подключился к Telegram: кто он, какой чат слушает, какие модели у агентов."""
+
+    name: str
+    username: str
+    chat_id: int
+    models: dict[str, str]  # агент → модель
+    memory_max_messages: int  # порог агента-памяти по числу сообщений
+
+
+@dataclass
 class ChatMessage:
     """Сообщение попало в журнал чата: от человека или отправленное ботом."""
 
@@ -31,7 +42,7 @@ class CycleStarted:
 
 @dataclass
 class StepStarted:
-    """Агент начал работу. step: memory, filter, queries, responder."""
+    """Агент начал работу. step: memory, filter, queries, chronicler, responder."""
 
     n: int
     step: str
@@ -55,6 +66,9 @@ class MemoryShifted:
     n: int
     reason: str
     description: str
+    cut: int = 0  # сколько сообщений ушло из текущего разговора в память
+    left: int = 0  # сколько осталось в разговоре
+    words: int = 0  # длина памяти о чате после переписывания
 
 
 @dataclass
@@ -75,21 +89,35 @@ class FilterDecided:
 
 @dataclass
 class FactsFound:
-    """Запросы агента-долгой-памяти и найденные по ним факты."""
+    """Запросы агента-долгой-памяти и найденные по ним факты. tree: запрос → факты, которые он нашёл
+    первым (факт, найденный раньше другим запросом, повторно не попадает)."""
 
     n: int
     queries: list[str]
     facts: list[Fact]
+    tree: list[tuple[str, list[Fact]]] = field(default_factory=list)
 
 
 @dataclass
 class BotAction:
-    """Действие ответчика. kind: answer, message, react, remember, skipped, error."""
+    """Действие ответчика в чате. kind: answer, message, react — сделано; skipped — код отклонил вызов модели;
+    error — не отправилось."""
 
     n: int
     kind: str
     text: str
     target: Message | None = None  # сообщение, на которое ответил или поставил реакцию
+
+
+@dataclass
+class FactChanged:
+    """Изменение долгой памяти от летописца. kind: add, update, delete — сделано; skipped — код отклонил
+    изменение модели; error — не записалось."""
+
+    n: int
+    kind: str
+    text: str
+    old: str | None = None  # прежний текст факта для update
 
 
 @dataclass
@@ -103,8 +131,8 @@ class CycleFinished:
 
 
 Event = (
-    ChatMessage | CycleStarted | StepStarted | StepDone | MemoryShifted | ContextReady
-    | FilterDecided | FactsFound | BotAction | CycleFinished
+    BotStarted | ChatMessage | CycleStarted | StepStarted | StepDone | MemoryShifted | ContextReady
+    | FilterDecided | FactsFound | BotAction | FactChanged | CycleFinished
 )
 
 _subscribers: list[Callable[[Event], None]] = []

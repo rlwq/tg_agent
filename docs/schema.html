@@ -25,25 +25,37 @@
   .both { fill: none; stroke: #5b6170; stroke-width: 2; marker-start: url(#a-grey); marker-end: url(#a-grey); }
   .fire { fill: none; stroke: #c98a1b; stroke-width: 2; stroke-dasharray: 6 6; marker-end: url(#a-orange); }
   .keep { fill: none; stroke: #2a8a80; stroke-width: 2; marker-end: url(#a-teal); }
+  .keep-d { fill: none; stroke: #2a8a80; stroke-width: 2; stroke-dasharray: 6 5; marker-end: url(#a-teal); }
+  .flow-d { fill: none; stroke: #5b6170; stroke-width: 2; stroke-dasharray: 6 5; marker-end: url(#a-grey); }
+  .opt { fill: #fbf1f4; stroke: #7a1f3d; stroke-width: 2; stroke-dasharray: 7 5; }
+  .badge { font-size: 11px; font-weight: 600; fill: #2a8a80; text-anchor: middle; letter-spacing: 0.04em; }
 </style>
 </head>
 <body>
-<svg width="1220" height="940" viewBox="0 0 1220 940" xmlns="http://www.w3.org/2000/svg">
+<svg width="1220" height="1030" viewBox="0 0 1220 1030" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#5b6170"/></marker>
     <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#c98a1b"/></marker>
     <marker id="a-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#2a8a80"/></marker>
   </defs>
 
-  <text x="40" y="76" style="font-size: 26px; font-weight: 600; fill: #1d2230">Пайплайн бота</text>
+  <text x="40" y="70" style="font-size: 26px; font-weight: 600; fill: #1d2230">Пайплайн бота</text>
 
+  <!-- легенда -->
+  <rect x="700" y="54" width="14" height="14" rx="3" class="agent"/><text x="722" y="66" class="leg">агенты (LLM)</text>
+  <rect x="830" y="54" width="14" height="14" rx="3" class="code"/><text x="852" y="66" class="leg">код (без LLM)</text>
+  <rect x="960" y="54" width="14" height="14" rx="3" class="store"/><text x="982" y="66" class="leg">хранилища</text>
+  <rect x="1080" y="54" width="14" height="14" rx="3" class="ltm"/><text x="1102" y="66" class="leg">долгая память</text>
+  <rect x="700" y="80" width="14" height="14" rx="3" class="act"/><text x="722" y="92" class="leg">действия</text>
+  <path d="M830 87 L856 87" class="fire"/><text x="864" y="92" class="leg">триггерит</text>
+  <path d="M960 87 L986 87" class="keep"/><text x="994" y="92" class="leg">пишет факты</text>
+  
   <!-- Агент-ответчик -->
   <rect x="870" y="150" width="240" height="100" rx="12" class="agent"/>
   <text x="990" y="188" class="h">Агент-ответчик</text>
-  <text x="990" y="212" class="t">«мозг»: отвечает, реагирует или</text>
-  <text x="990" y="232" class="t">молчит, запоминает факты</text>
+  <text x="990" y="212" class="t">«мозг»: отвечает, реагирует</text>
+  <text x="990" y="232" class="t">или молчит; факты не пишет</text>
 
-  <!-- действия -->
   <path d="M990 250 L990 280" class="line"/>
   <path d="M910 280 L1094 280" class="line"/>
   <path d="M910 280 L910 308" class="flow"/>
@@ -55,95 +67,98 @@
   <text x="1002" y="384" class="leg" text-anchor="middle">уходят в чат; можно молчать</text>
 
   <!-- Долгая память -->
-  <rect x="420" y="380" width="410" height="180" rx="14" class="group"/>
-  <text x="436" y="402" style="font-size: 14px; font-weight: 600; fill: #7a1f3d">Долгая память</text>
+  <rect x="420" y="410" width="740" height="254" rx="14" class="group"/>
+  <text x="1144" y="432" text-anchor="end" style="font-size: 14px; font-weight: 600; fill: #7a1f3d">Долгая память</text>
 
-  <rect x="436" y="418" width="178" height="124" rx="12" class="agent"/>
-  <text x="525" y="446" class="h">Агент-долгая-</text>
-  <text x="525" y="464" class="h">память</text>
-  <text x="525" y="488" class="t">составляет запросы:</text>
-  <text x="525" y="506" class="t">имена, клички, отсылки;</text>
-  <text x="525" y="524" class="t">ищет факты</text>
+  <rect x="436" y="470" width="180" height="170" rx="12" class="agent"/>
+  <text x="526" y="502" class="h">Агент-долгая-</text>
+  <text x="526" y="520" class="h">память</text>
+  <text x="526" y="548" class="t">составляет запросы:</text>
+  <text x="526" y="566" class="t">имена, клички,</text>
+  <text x="526" y="584" class="t">отсылки; ищет факты</text>
 
-  <rect x="648" y="418" width="166" height="124" rx="12" class="ltm"/>
-  <text x="731" y="446" class="h" style="fill: #7a1f3d">Факты</text>
-  <text x="731" y="470" class="t">о людях и чате;</text>
-  <text x="731" y="488" class="t">поиск по смыслу</text>
-  <text x="731" y="506" class="t">(эмбеддинги) + BM25</text>
-  <path d="M646 480 L617 480" class="flow"/>
+  <rect x="660" y="470" width="200" height="170" rx="12" class="ltm"/>
+  <text x="760" y="530" class="h" style="fill: #7a1f3d">Факты</text>
+  <text x="760" y="556" class="t">атомарные: одна мысль,</text>
+  <text x="760" y="574" class="t">без «кто сказал»</text>
 
-  <path d="M624 380 L624 230 L868 230" class="flow"/>
-  <text x="634" y="320" class="lbl">найденные факты</text>
 
-  <!-- ответчик записывает факты -->
-  <path d="M1110 200 L1170 200 L1170 500 L812 500" class="keep"/>
-  <text x="990" y="492" class="lbl-g" text-anchor="middle">запомнить, исправить, удалить</text>
+  <path d="M658 555 L619 555" class="flow"/>
+  
+  <rect x="900" y="470" width="244" height="170" rx="12" class="agent"/>
+  <text x="1022" y="508" class="h">Агент-летописец</text>
+  <text x="1022" y="534" class="t">видит новые сообщения</text>
+  <text x="1022" y="552" class="t">и найденные факты; не пишет</text>
+  <text x="1022" y="570" class="t">то, что уже есть, исправляет</text>
+  <text x="1022" y="588" class="t">устаревшее. Пример:</text>
+  <text x="1022" y="612" class="t" style="fill: #1d2230">«у Димы кличка Жопа»</text>
+
+  <path d="M898 555 L863 555" class="keep"/>
+
+  <!-- найденные факты: летописцу и ответчику -->
+  <path d="M526 468 L526 452 L1022 452 L1022 467" class="flow"/>
+  <text x="774" y="446" class="lbl" text-anchor="middle">найденные факты</text>
+  <path d="M470 468 L470 230 L868 230" class="flow"/>
+  <text x="480" y="320" class="lbl">найденные факты</text>
 
   <!-- Кратковременная память чата -->
-  <rect x="40" y="380" width="340" height="264" rx="14" class="group"/>
-  <text x="56" y="402" style="font-size: 14px; font-weight: 600; fill: #1d2230">Кратковременная память чата</text>
+  <rect x="40" y="410" width="340" height="264" rx="14" class="group"/>
+  <text x="56" y="432" style="font-size: 14px; font-weight: 600; fill: #1d2230">Кратковременная память чата</text>
 
-  <rect x="56" y="416" width="308" height="84" rx="12" class="agent"/>
-  <text x="210" y="444" class="h">Агент-память</text>
-  <text x="210" y="466" class="t">сокращает текущий разговор,</text>
-  <text x="210" y="486" class="t">переписывает память о чате</text>
+  <rect x="56" y="446" width="308" height="84" rx="12" class="agent"/>
+  <text x="210" y="474" class="h">Агент-память</text>
+  <text x="210" y="496" class="t">сокращает текущий разговор,</text>
+  <text x="210" y="516" class="t">переписывает память о чате</text>
 
-  <rect x="56" y="530" width="146" height="98" rx="12" class="store"/>
-  <text x="129" y="556" class="h">Текущий</text>
-  <text x="129" y="574" class="h">разговор</text>
-  <text x="129" y="598" class="t">свежие сообщения</text>
-  <text x="129" y="616" class="t">дословно</text>
+  <rect x="56" y="560" width="146" height="98" rx="12" class="store"/>
+  <text x="129" y="586" class="h">Текущий</text>
+  <text x="129" y="604" class="h">разговор</text>
+  <text x="129" y="628" class="t">свежие сообщения</text>
+  <text x="129" y="646" class="t">дословно</text>
 
-  <rect x="218" y="530" width="146" height="98" rx="12" class="store"/>
-  <text x="291" y="556" class="h">Память</text>
-  <text x="291" y="574" class="h">о чате</text>
-  <text x="291" y="598" class="t">один текст,</text>
-  <text x="291" y="616" class="t">старое забывается</text>
+  <rect x="218" y="560" width="146" height="98" rx="12" class="store"/>
+  <text x="291" y="586" class="h">Память</text>
+  <text x="291" y="604" class="h">о чате</text>
+  <text x="291" y="628" class="t">один текст,</text>
+  <text x="291" y="646" class="t">старое забывается</text>
 
-  <path d="M129 503 L129 527" class="both"/>
-  <path d="M291 503 L291 527" class="both"/>
+  <path d="M129 533 L129 557" class="both"/>
+  <path d="M291 533 L291 557" class="both"/>
 
-  <!-- кратковременная память в ответчик -->
-  <path d="M210 380 L210 180 L868 180" class="flow"/>
+  <path d="M210 410 L210 180 L868 180" class="flow"/>
   <text x="400" y="170" class="lbl" text-anchor="middle">память о чате и разговор</text>
 
   <!-- Агент-фильтр -->
-  <rect x="525" y="610" width="198" height="100" rx="12" class="agent"/>
-  <text x="624" y="642" class="h">Агент-фильтр</text>
-  <text x="624" y="666" class="t">решает, есть ли повод</text>
-  <text x="624" y="686" class="t">ответить или что запомнить</text>
-  <path d="M560 610 L560 544" class="fire"/>
-  <text x="572" y="584" class="lbl-o">триггерит: <tspan style="font-weight: 400">есть повод ответить</tspan></text>
-  <text x="572" y="600" class="lbl-o" style="font-weight: 400">или есть что запомнить</text>
-  <path d="M380 625 L523 625" class="flow"/>
-  <text x="450" y="645" class="lbl" text-anchor="middle">читает разговор</text>
+  <rect x="436" y="700" width="200" height="110" rx="12" class="agent"/>
+  <text x="536" y="732" class="h">Агент-фильтр</text>
+  <text x="536" y="756" class="t">запускать ли цикл:</text>
+  <text x="536" y="776" class="t">есть что ответить</text>
+  <text x="536" y="794" class="t">или запомнить</text>
+  <path d="M526 698 L526 643" class="fire"/>
+  <text x="538" y="686" class="lbl-o">триггерит <tspan style="font-weight: 400">агента-долгую-память, а с ним ответчика и летописца</tspan></text>
+  <text x="648" y="760" class="leg">нет повода — цикл окончен,</text>
+  <text x="648" y="778" class="leg">ждём новых сообщений</text>
 
   <!-- Триггеры -->
-  <rect x="445" y="770" width="358" height="150" rx="12" class="code"/>
-  <text x="463" y="804" style="font-size: 15px; font-weight: 600; fill: #1d2230">Триггеры</text>
-  <text x="463" y="834" class="t" style="text-anchor: start; fill: #1d2230">• сообщение после долгого молчания</text>
-  <text x="463" y="860" class="t" style="text-anchor: start; fill: #1d2230">• пауза после цепочки сообщений</text>
-  <text x="463" y="886" class="t" style="text-anchor: start; fill: #1d2230">• каждые N сообщений подряд</text>
-  <path d="M624 770 L624 712" class="flow"/>
+  <rect x="445" y="850" width="358" height="150" rx="12" class="code"/>
+  <text x="463" y="884" style="font-size: 15px; font-weight: 600; fill: #1d2230">Триггеры</text>
+  <text x="463" y="914" class="t" style="text-anchor: start; fill: #1d2230">• сообщение после долгого молчания</text>
+  <text x="463" y="940" class="t" style="text-anchor: start; fill: #1d2230">• пауза после цепочки сообщений</text>
+  <text x="463" y="966" class="t" style="text-anchor: start; fill: #1d2230">• каждые N сообщений подряд</text>
+
+  <path d="M536 848 L536 812" class="flow"/>
 
   <!-- Порог памяти -->
-  <rect x="110" y="700" width="200" height="84" rx="12" class="code"/>
-  <text x="210" y="726" class="h">Порог памяти</text>
-  <text x="210" y="748" class="t">&gt; 40 сообщений</text>
-  <text x="210" y="768" class="t">или &gt; 3000 токенов</text>
-  <path d="M210 700 L210 642" class="fire"/>
-  <text x="220" y="676" class="lbl-o">будит агента-память</text>
-  <path d="M443 850 L210 850 L210 786" class="fire"/>
-  <text x="326" y="842" class="lbl-o" text-anchor="middle">каждый цикл</text>
+  <rect x="110" y="730" width="200" height="84" rx="12" class="code"/>
+  <text x="210" y="756" class="h">Порог памяти</text>
+  <text x="210" y="778" class="t">&gt; 40 сообщений</text>
+  <text x="210" y="798" class="t">или &gt; 3000 токенов</text>
+  <path d="M210 730 L210 677" class="fire"/>
+  <text x="220" y="706" class="lbl-o">будит агента-память</text>
+  <path d="M443 930 L210 930 L210 816" class="fire"/>
+  <text x="326" y="922" class="lbl-o" text-anchor="middle">каждый цикл</text>
 
-  <!-- легенда -->
-  <rect x="880" y="770" width="250" height="150" rx="10" style="fill: #ffffff; stroke: #d6d9e0; stroke-width: 1"/>
-  <rect x="900" y="787" width="14" height="14" rx="3" class="agent"/><text x="922" y="799" class="leg">агенты (LLM)</text>
-  <rect x="900" y="809" width="14" height="14" rx="3" class="code"/><text x="922" y="821" class="leg">код (без LLM)</text>
-  <rect x="900" y="831" width="14" height="14" rx="3" class="store"/><text x="922" y="843" class="leg">хранилища</text>
-  <rect x="900" y="853" width="14" height="14" rx="3" class="ltm"/><text x="922" y="865" class="leg">факты долгой памяти</text>
-  <rect x="900" y="875" width="14" height="14" rx="3" class="act"/><text x="922" y="887" class="leg">действия</text>
-  <path d="M900 906 L926 906" class="fire"/><text x="934" y="910" class="leg">триггерит</text>
+  <text x="40" y="1012" class="leg">Текущий разговор видят все агенты.</text>
 </svg>
 </body>
 </html>

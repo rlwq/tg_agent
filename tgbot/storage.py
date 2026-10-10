@@ -18,11 +18,16 @@ CREATE TABLE IF NOT EXISTS messages (
     text TEXT NOT NULL,
     ts TEXT NOT NULL,
     reply_to TEXT,
-    is_bot INTEGER NOT NULL DEFAULT 0
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    author_tag TEXT
 );
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS names (
+    tag TEXT PRIMARY KEY,
+    name TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS facts (
     num INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,7 +38,7 @@ CREATE TABLE IF NOT EXISTS facts (
 );
 """
 
-_MSG_COLS = "id, author, text, ts, reply_to, is_bot"
+_MSG_COLS = "id, author, text, ts, reply_to, is_bot, author_tag"
 
 
 def _now() -> datetime:
@@ -50,8 +55,9 @@ def _iso(d: datetime) -> str:
 
 
 def _msg(row: tuple) -> Message:
-    id_, author, text, ts, reply_to, is_bot = row
-    return Message(id=id_, author=author, text=text, ts=_dt(ts), reply_to=reply_to, is_bot=bool(is_bot))
+    id_, author, text, ts, reply_to, is_bot, author_tag = row
+    return Message(id=id_, author=author, text=text, ts=_dt(ts), reply_to=reply_to, is_bot=bool(is_bot),
+                   author_tag=author_tag)
 
 
 def _fact_num(id: str) -> int | None:
@@ -68,7 +74,27 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.executescript(_SCHEMA)
+        self._migrate()
         self.db.commit()
+
+    def _migrate(self) -> None:
+        """Старые базы: колонка author_tag в журнале; имена из первой версии /name (таблица people по id)."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(messages)")}
+        if "author_tag" not in cols:
+            self.db.execute("ALTER TABLE messages ADD COLUMN author_tag TEXT")
+        tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "people" in tables:
+            if "author_id" in cols:
+                self.db.execute("UPDATE messages SET author_tag = (SELECT username FROM people "
+                                "WHERE user_id = messages.author_id) WHERE author_id IS NOT NULL")
+            self.db.execute("INSERT OR IGNORE INTO names (tag, name) SELECT username, name FROM people "
+                            "WHERE username IS NOT NULL AND name IS NOT NULL")
+            self.db.execute("DROP TABLE people")
+        row = self.db.execute("SELECT value FROM state WHERE key = 'pending_names'").fetchone()
+        if row:
+            for tag, name in json.loads(row[0]).items():
+                self.db.execute("INSERT OR IGNORE INTO names (tag, name) VALUES (?, ?)", (tag, name))
+            self.db.execute("DELETE FROM state WHERE key = 'pending_names'")
 
     def close(self) -> None:
         self.db.close()
@@ -78,8 +104,8 @@ class Store:
     def add_message(self, m: Message) -> None:
         """Добавляет сообщение; повтор с тем же id игнорируется."""
         self.db.execute(
-            f"INSERT OR IGNORE INTO messages ({_MSG_COLS}) VALUES (?, ?, ?, ?, ?, ?)",
-            (m.id, m.author, m.text, _iso(m.ts), m.reply_to, int(m.is_bot)),
+            f"INSERT OR IGNORE INTO messages ({_MSG_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (m.id, m.author, m.text, _iso(m.ts), m.reply_to, int(m.is_bot), m.author_tag),
         )
         self.db.commit()
 
@@ -107,6 +133,40 @@ class Store:
             f"SELECT {_MSG_COLS} FROM messages ORDER BY seq DESC LIMIT ?", (n,)
         ).fetchall()
         return [_msg(r) for r in reversed(rows)]
+
+    # ── имена: ник в Telegram → имя (команда /name) ──
+
+    def set_name(self, tag: str, name: str) -> int:
+        """Имя для ника (без @, без учёта регистра). Сообщения с этим ником в журнале сразу переименовываются.
+        Возвращает, сколько сообщений переименовано."""
+        tag = tag.lstrip("@").lower()
+        self.db.execute("INSERT INTO names (tag, name) VALUES (?, ?) ON CONFLICT(tag) DO UPDATE SET name = excluded.name",
+                        (tag, name))
+        cur = self.db.execute("UPDATE messages SET author = ? WHERE author_tag = ? AND is_bot = 0", (name, tag))
+        self.db.commit()
+        return cur.rowcount
+
+    def delete_name(self, tag: str) -> bool:
+        """Убирает имя для ника: новые сообщения снова подписываются подписью из Telegram. Уже переименованные
+        сообщения в журнале остаются с именем."""
+        cur = self.db.execute("DELETE FROM names WHERE tag = ?", (tag.lstrip("@").lower(),))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def names(self) -> list[tuple[str, str]]:
+        """(ник, имя), заданные командой /name."""
+        return self.db.execute("SELECT tag, name FROM names ORDER BY tag").fetchall()
+
+    def author_name(self, tag: str | None, full_name: str) -> str:
+        """Как показывать агентам автора нового сообщения: имя для его ника или подпись в Telegram.
+        Если имя есть, старые сообщения этого человека (сохранённые без ника) переименовываются по подписи."""
+        row = self.db.execute("SELECT name FROM names WHERE tag = ?", ((tag or "").lower(),)).fetchone() if tag else None
+        if row is None:
+            return full_name
+        self.db.execute("UPDATE messages SET author = ?, author_tag = ? WHERE author_tag IS NULL AND is_bot = 0 "
+                        "AND author = ?", (row[0], tag.lower(), full_name))
+        self.db.commit()
+        return row[0]
 
     # ── состояние ──
 

@@ -11,23 +11,23 @@ import asyncio
 import logging
 import os
 import sys
-from datetime import UTC, datetime
 
 from aiogram import Bot, Dispatcher
+from aiogram.filters import Command, CommandObject
 from aiogram.types import Message as TgMessage
 from anthropic import AsyncAnthropic
-from dotenv import load_dotenv
 
 from .agents.common import set_timezone
-from .config import AGENTS, Settings
+from .config import AGENTS, ENV_DIR, Settings, load_env
 from .cyclelog import msg_ref
-from .events import ChatMessage, emit
+from .events import BotStarted, ChatMessage, emit, subscribe
 from .llm import AnthropicLLM
 from .memory.long_term import Embedder, LongTermMemory, make_embedder
 from .memory.short_term import ShortTermMemory
 from .orchestrator import Orchestrator
+from .journal import CycleJournal
 from .storage import Store
-from .telegram import TelegramChat, to_message
+from .telegram import TelegramChat, name_command, to_message
 from .triggers import TriggerEngine
 
 
@@ -64,32 +64,47 @@ def load_embedder(settings: Settings) -> Embedder:
     return embedder
 
 
-async def run_bot(settings: Settings, embedder: Embedder, handle_signals: bool = True) -> None:
-    """Бот целиком: Telegram, память, агенты, триггеры. Работает, пока его не остановят."""
+async def run_bot(settings: Settings, embedder: Embedder, store: Store, handle_signals: bool = True) -> None:
+    """Бот целиком: Telegram, память, агенты, триггеры. Работает, пока его не остановят.
+    Каждый законченный цикл пишется в журнал циклов (data/logs/cycles.jsonl) — его читает панель."""
     log = logging.getLogger("tgbot")
     bot = Bot(settings.telegram_token)
     triggers: TriggerEngine | None = None
+    unsubscribe = subscribe(CycleJournal(settings.data_dir / "logs").on_event)
     try:
         me = await bot.get_me()
         bot_name = me.first_name
+        emit(BotStarted(bot_name, me.username or "", settings.chat_id,
+                        {a: getattr(settings, f"{a}_model") for a in AGENTS}, settings.memory_max_messages))
 
-        store = Store(settings.data_dir / "bot.sqlite3")
         stm = ShortTermMemory(store, settings)
         ltm = LongTermMemory(store, embedder, settings)
-        llm = AnthropicLLM(AsyncAnthropic(), effort=settings.effort_by_step())
+        llm = AnthropicLLM(AsyncAnthropic(), effort=settings.effort_by_step)  # читается на каждом вызове: панель меняет на лету
         chat = TelegramChat(bot, settings.chat_id, me.id, bot_name)
         orch = Orchestrator(settings, store, stm, ltm, llm, chat, settings.data_dir / "logs")
         triggers = TriggerEngine(settings, orch.fire)
 
         dp = Dispatcher()
 
+        @dp.message(Command("name"))
+        async def on_name(tg: TgMessage, command: CommandObject) -> None:
+            """/name: имя участника вместо подписи. Ни команда, ни ответ на неё в журнал не попадают."""
+            if tg.chat.id != settings.chat_id:
+                return
+            reply = name_command(store, tg, command.args, settings.admin_id)
+            log.info(f"/name {command.args or ''} → {reply}")
+            await tg.reply(reply)
+
         @dp.message()
         async def on_message(tg: TgMessage) -> None:
             if tg.chat.id != settings.chat_id:
                 log.warning(f"Сообщение из чата {tg.chat.id} «{tg.chat.title or tg.chat.full_name}», "
-                            f"а слушаю {settings.chat_id}: игнорирую. Если это нужный чат, поправь CHAT_ID в .env")
+                            f"а слушаю {settings.chat_id}: игнорирую. Если это нужный чат, поправь CHAT_ID в env/telegram.env")
                 return
-            m = to_message(tg, me.id)
+            author = None
+            if tg.from_user and tg.from_user.id != me.id:  # имя из /name по нику, иначе подпись в Telegram
+                author = store.author_name(tg.from_user.username, tg.from_user.full_name)
+            m = to_message(tg, me.id, author)
             store.add_message(m)
             emit(ChatMessage(m))
             log.info(f"← {msg_ref(m)}")
@@ -100,6 +115,7 @@ async def run_bot(settings: Settings, embedder: Embedder, handle_signals: bool =
                              f"({getattr(settings, a + '_effort') or 'effort по умолчанию'})" for a in AGENTS))
         await dp.start_polling(bot, allowed_updates=["message"], handle_signals=handle_signals)
     finally:
+        unsubscribe()
         if triggers is not None:
             triggers.close()
         await bot.session.close()
@@ -110,26 +126,36 @@ def main() -> None:
     parser.add_argument("--plain", action="store_true", help="без панели: блоки циклов печатаются в консоль")
     args = parser.parse_args()
 
-    load_dotenv()
+    load_env()
     settings = Settings.from_env()
     if not settings.telegram_token or not settings.chat_id:
-        sys.exit("Нужны TELEGRAM_BOT_TOKEN и CHAT_ID в .env (см. .env.example)")
+        sys.exit("Нужны TELEGRAM_BOT_TOKEN в env/secrets.env и CHAT_ID в env/telegram.env (примеры рядом, *.env.example)")
     set_timezone(settings.timezone)
     tui = not args.plain and sys.stdout.isatty()
     setup_logging(settings, console=not tui)
 
     embedder = load_embedder(settings)  # до панели, см. load_embedder
+    store = Store(settings.data_dir / "bot.sqlite3")
     if not tui:
-        asyncio.run(run_bot(settings, embedder))
+        asyncio.run(run_bot(settings, embedder, store))
         return
 
     # прогресс-бары библиотек не должны ломать экран панели
     os.environ.setdefault("TQDM_DISABLE", "1")
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-    from .panel import PanelApp, PanelLogHandler, SessionView  # textual грузим только для панели
+    from .panel import PanelApp, PanelLogHandler  # textual грузим только для панели
 
-    app = PanelApp([], SessionView(started=datetime.now(UTC)),
-                   bot=lambda: run_bot(settings, embedder, handle_signals=False))
+    logs = settings.data_dir / "logs"
+    app = PanelApp(
+        CycleJournal.load(logs),  # лента продолжается с того места, где остановилась
+        bot=lambda: run_bot(settings, embedder, store, handle_signals=False),
+        store=store,
+        logs_dir=logs,
+        conversation=len(ShortTermMemory(store, settings).current_messages()),
+        settings=settings,  # те же настройки, что у бота: вкладка «Модели» меняет их на лету
+        env_dir=ENV_DIR,
+        ltm=LongTermMemory(store, embedder, settings),  # поиск во вкладке «Память»
+    )
     logging.getLogger("tgbot").addHandler(PanelLogHandler(app))
     app.run()
 

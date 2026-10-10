@@ -1,16 +1,20 @@
-"""TUI-панель бота (Textual): слева сработавшие триггеры, справа сводка по выбранному циклу.
+"""TUI-панель бота (Textual): слева лента циклов, справа сводка выбранного цикла по агентам.
 
-Панель только показывает данные. Каждый цикл описан CycleView; откуда они берутся (живой бот или
-выдуманные данные в tgbot/panel_mock.py), панели не важно.
+Сводки циклов (CycleView) и их журнал — в tgbot/journal.py. Панель только показывает: живые циклы собирает
+из событий бота, прошлые берёт из журнала; сообщения прошлых циклов подгружает из базы, промпты —
+из details/<номер>.json, только когда цикл открыли.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import threading
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+
 from datetime import datetime
+from pathlib import Path
 
 from rich.console import Group, RenderableType
 from rich.panel import Panel
@@ -19,82 +23,31 @@ from rich.table import Table
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Static
+from textual.coordinate import Coordinate
+from textual.widgets import Button, DataTable, Input, Label, Select, Static, TabbedContent, TabPane
 
 from tgbot import events
-from tgbot.agents.common import local
-from tgbot.cyclelog import fmt_duration
+from tgbot.agents.common import day_month, local
+from tgbot.config import AGENTS, EFFORTS, MODELS_ENV, TELEGRAM_ENV, Settings, write_env
+from tgbot.journal import STEP_NAMES, ActionView, AgentRun, CallView, CycleFeed, CycleView
 from tgbot.memory.short_term import plural
-from tgbot.models import Message, Trigger, TriggerKind
+from tgbot.models import Message
+
+log = logging.getLogger("tgbot")
 
 # цвета макета
 FG, DIM, HEAD, LINE = "#d6dfdc", "#6f8580", "#8fb3ad", "#2a3a40"
 GO, ERR, RUN, ASK, BOT = "#6fd39a", "#f07a6e", "#e2b35c", "#7cc3e8", "#c9a2f0"
+ZEBRA = "#152021"
 
-STATUS_COLOR = {"ok": GO, "silent": ERR, "error": ERR, "running": RUN}
-log = logging.getLogger("tgbot")
+MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")  # выбор модели во вкладке «Настройки»
+DEFAULT_EFFORT = "по умолчанию"  # пустой effort в .env = уровень модели по умолчанию
 
-STEP_NAMES = {"memory": "агент-память", "filter": "фильтр", "queries": "агент-долгая-память", "responder": "ответчик"}
-
-
-@dataclass
-class AgentRun:
-    model: str
-    duration_s: float = 0.0
-    cost_usd: float = 0.0
-    error: str | None = None
-    running: bool = False
-
-
-@dataclass
-class ActionView:
-    """Действие ответчика. kind: answer, message, react, remember, skipped, error."""
-
-    kind: str
-    text: str
-    target: Message | None = None
-
-
-@dataclass
-class CallView:
-    """Вызов модели для окна «подробнее»."""
-
-    step: str
-    model: str
-    system: str
-    prompt: str
-    raw: str
-
-
-@dataclass
-class CycleView:
-    at: datetime
-    trigger: str  # коротко, для списка: «пауза 17 с», «15 подряд», «после тишины 40 мин»
-    status: str = "running"  # ok, silent, error, running
-    cost_usd: float | None = None
-    tokens: int = 0
-    messages: list[Message] = field(default_factory=list)
-    new_ids: set[str] = field(default_factory=set)
-    summary: str = ""
-    memory: AgentRun | None = None
-    memory_reason: str = ""
-    memory_description: str = ""
-    filter: AgentRun | None = None
-    passed: bool | None = None
-    queries_agent: AgentRun | None = None
-    queries: list[str] = field(default_factory=list)
-    facts: list[str] = field(default_factory=list)
-    responder: AgentRun | None = None
-    actions: list[ActionView] = field(default_factory=list)
-    calls: list[CallView] = field(default_factory=list)
-
-
-@dataclass
-class SessionView:
-    started: datetime
-    now_step: str = ""  # что бот делает прямо сейчас, пусто — ждёт
+STATUS_COLOR = {"ok": GO, "silent": DIM, "error": ERR, "running": RUN}
+DONE_KINDS = ("answer", "message", "react")  # что ответчик сделал в чате; skipped и error — нет
+FACT_KINDS = ("add", "update", "delete")  # что летописец сделал с долгой памятью
 
 
 # ── сводка цикла ──
@@ -112,12 +65,12 @@ def _agent_header(name: str, run: AgentRun) -> Table:
     return t
 
 
-def _box(title: str, body: RenderableType) -> Panel:
-    return Panel(body, title=Text(f" {title} ", style=HEAD), title_align="left",
-                 border_style=LINE, padding=(0, 1))
+def _box(title: str, body: RenderableType, color: str = LINE, title_color: str = HEAD) -> Panel:
+    return Panel(body, title=Text(f" {title.upper()} ", style=f"bold {title_color}"), title_align="left",
+                 border_style=color, padding=(0, 1))
 
 
-def _two(left: Panel, right: Panel) -> Table:
+def _two(left: RenderableType, right: RenderableType) -> Table:
     t = Table.grid(expand=True, padding=(0, 1))
     t.add_column(ratio=1)
     t.add_column(ratio=1)
@@ -125,61 +78,108 @@ def _two(left: Panel, right: Panel) -> Table:
     return t
 
 
-def _bullets(items: list[str], style: str) -> Text:
-    if not items:
-        return Text("—", style=DIM)
-    out = Text()
-    for i, item in enumerate(items):
-        if i:
-            out.append("\n")
-        out.append("• ", style=DIM).append(item, style=style)
-    return out
+def _who(m: Message | None) -> str:
+    return "" if m is None else "Бот" if m.is_bot else m.author
+
+
+class _Message:
+    """Строка сообщения в контексте: полоска (у необработанных), время и текст. Полоска идёт по всем строкам
+    переноса, а не только по первой: время и текст переносятся вместе, под временем — отступ."""
+
+    GUTTER = 8  # полоска + «12:51» + два пробела
+
+    def __init__(self, when: str, body: Text, new: bool):
+        self.when, self.body, self.new = when, body, new
+
+    def __rich_measure__(self, console, options):
+        from rich.measure import Measurement
+        return Measurement(self.GUTTER + 10, options.max_width)
+
+    def __rich_console__(self, console, options):
+        lines = self.body.wrap(console, max(10, options.max_width - self.GUTTER))
+        for i, line in enumerate(lines):
+            row = Text("▍" if self.new else " ", style=RUN)
+            row.append(self.when if i == 0 else " " * len(self.when), style=DIM).append("  ")
+            yield row.append_text(line)
 
 
 def _messages(c: CycleView) -> RenderableType:
-    """Сетка «время | текст»: перенос длинного сообщения идёт под текстом. Новые отмечены полоской."""
+    """Время и текст, строки чередуют фон; новые (необработанные) отмечены полоской во всю высоту."""
     if not c.messages:
         return Text("(сообщений нет)", style=DIM)
     by_id = {m.id: m for m in c.messages}
-    grid = Table.grid(padding=(0, 1))
-    grid.add_column(no_wrap=True)
-    grid.add_column(ratio=1)
+    t = Table(box=None, show_header=False, show_edge=False, expand=True, padding=(0, 1, 0, 0),
+              row_styles=[f"on {ZEBRA}", ""])
+    t.add_column(ratio=1)
     for m in c.messages:
         new = m.id in c.new_ids
-        when = Text("▍" if new else " ", style=RUN).append(f"{local(m.ts):%H:%M}", style=DIM)
-        body = Text("Бот" if m.is_bot else m.author, style=BOT if m.is_bot else (FG if new else DIM))
+        body = Text(_who(m), style=BOT if m.is_bot else (FG if new else DIM))
         reply = by_id.get(m.reply_to) if m.reply_to else None
         if reply:
-            body.append(f" → {'Бот' if reply.is_bot else reply.author}", style=DIM)
+            body.append(f" → {_who(reply)}", style=DIM)
         body.append(": ", style=DIM).append(m.text, style=FG if new else DIM)
-        grid.add_row(when, body)
-    return grid
+        t.add_row(_Message(f"{local(m.ts):%H:%M}", body, new))
+    return t
 
 
-def _actions(actions: list[ActionView]) -> Text:
-    if not actions:
-        return Text("• промолчал", style=DIM)
+def _quote(text: str, n: int = 80) -> str:
+    text = " ".join(text.split())
+    return f"«{text[: n - 1]}…»" if len(text) > n else f"«{text}»"
+
+
+def _card(a: ActionView) -> Panel:
+    # стиль у каждого куска свой: стиль базового Text переходит на всё, что дописано следом
+    if a.kind == "answer":
+        body = Text().append(f"на {_quote(a.target.text) if a.target else '(сообщение не найдено)'}\n", style=DIM)
+        return _box(f"ответ → {_who(a.target)}", body.append(a.text, style=BOT), BOT, BOT)
+    if a.kind == "message":
+        return _box("сообщение в чат", Text(a.text, style=BOT), BOT, BOT)
+    if a.kind == "react":
+        on = f" на {_quote(a.target.text)}" if a.target else ""
+        return _box(f"реакция → {_who(a.target)}", Text(f"{a.text}{on}", style=FG), BOT, BOT)
+    if a.kind == "add":
+        return _box("запомнил", Text(a.text, style=FG), ASK, ASK)
+    if a.kind == "update":
+        body = Text().append(f"{a.old}\n", style=f"{DIM} strike") if a.old else Text()
+        return _box("исправил факт", body.append(a.text, style=FG), ASK, ASK)
+    return _box("удалил факт", Text(a.text, style=f"{DIM} strike"), ASK, ASK)  # delete
+
+
+def _rejected(items: list[ActionView]) -> list[Panel]:
+    """Что модель попросила, а код не пропустил: чужой id, эмодзи не из Telegram, номер факта не из списка."""
+    skipped = [a.text for a in items if a.kind == "skipped"]
+    return [_box("не прошло проверку", Text("\n".join(skipped), style=RUN), RUN, RUN)] if skipped else []
+
+
+def _tree(tree: list[tuple[str, list[str]]]) -> Text:
     out = Text()
-    for i, a in enumerate(actions):
+    for i, (q, facts) in enumerate(tree):
         if i:
             out.append("\n")
-        out.append("• ", style=DIM)
-        who = ("Бот" if a.target and a.target.is_bot else a.target.author) if a.target else ""
-        quoted = f"«{a.target.text[:40]}{'…' if len(a.target.text) > 40 else ''}»" if a.target else ""
-        if a.kind == "answer":
-            out.append("ответил ", style=f"bold {BOT}").append(f"{who} на {quoted}\n", style=FG)
-            out.append(f"    «{a.text}»", style=BOT)
-        elif a.kind == "message":
-            out.append("написал ", style=f"bold {BOT}").append(f"«{a.text}»", style=BOT)
-        elif a.kind == "react":
-            out.append("реакция ", style=f"bold {BOT}").append(f"{a.text} на {who} {quoted}", style=FG)
-        elif a.kind == "remember":
-            out.append("запомнил ", style=f"bold {BOT}").append(a.text, style=FG)
-        elif a.kind == "skipped":
-            out.append("пропущено ", style=f"bold {ERR}").append(a.text, style=ERR)
-        else:
-            out.append("ошибка ", style=f"bold {ERR}").append(a.text, style=ERR)
+        out.append("• ", style=DIM).append(q or "по тексту разговора", style=FG if q else DIM)
+        for j, f in enumerate(facts):  # сплошная линия: ├ у всех, └ у последнего
+            out.append("\n  " + ("└ " if j == len(facts) - 1 else "├ "), style=LINE).append(f, style=ASK)
+        if not facts:
+            out.append("\n  └ ", style=LINE).append("ничего нового", style=DIM)
     return out
+
+
+class _Verdict:
+    """Черта с решением посередине: слева правые полуштрихи «╶», справа левые «╴» — пунктир симметричен."""
+
+    def __init__(self, text: str, color: str):
+        self.text, self.color = text, color
+
+    def __rich_console__(self, console, options):
+        label = f"  {self.text}  "
+        left = max(0, (options.max_width - len(label)) // 2)
+        right = max(0, options.max_width - len(label) - left)
+        yield (Text("╶" * left, style=self.color).append(label, style=f"bold {self.color}")
+               .append("╴" * right, style=self.color))
+
+
+def _verdict(text: str, color: str) -> _Verdict:
+    return _Verdict(text, color)
 
 
 def render_cycle(c: CycleView) -> RenderableType:
@@ -188,111 +188,153 @@ def render_cycle(c: CycleView) -> RenderableType:
     if c.memory:
         parts.append(_agent_header("Агент-память", c.memory))
         if c.memory.error:
-            parts.append(Text(f"ошибка: {c.memory.error}", style=ERR))
+            parts.append(_box("ошибка", Text(c.memory.error, style=ERR), ERR, ERR))
         elif not c.memory.running:
-            parts.append(Text(f"повод: {c.memory_reason}\n{c.memory_description}", style=RUN))
+            kv = Table.grid(padding=(0, 2))
+            kv.add_column(style=DIM)
+            kv.add_column(style=FG)
+            kv.add_row("повод", c.memory_reason)
+            kv.add_row("срезано", f"{c.memory_cut} {plural(c.memory_cut, 'сообщение', 'сообщения', 'сообщений')}, "
+                                  f"в разговоре осталось {c.memory_left}")
+            kv.add_row("память о чате", f"переписана, {c.memory_words} {plural(c.memory_words, 'слово', 'слова', 'слов')}")
+            parts.append(kv)
         parts.append(Text(""))
 
     if c.filter:
         parts.append(_agent_header("Агент-фильтр", c.filter))
         words = len(c.summary.split())
         parts.append(_two(
-            _box(f"Сообщения в контексте · {len(c.messages)}", _messages(c)),
-            _box(f"Память о чате · {words} {plural(words, 'слово', 'слова', 'слов')}",
+            _box(f"сообщения в контексте · {len(c.messages)}", _messages(c)),
+            _box(f"память о чате · {words} {plural(words, 'слово', 'слова', 'слов')}",
                  Text(c.summary or "(пусто)", style=FG)),
         ))
         if c.filter.error:
-            parts.append(Rule(Text(" ОШИБКА ", style=f"bold {ERR}"), style=ERR, characters="╌"))
-            parts.append(Text(c.filter.error, style=ERR))
+            parts.append(_verdict("ОШИБКА", ERR))
+            parts.append(_box("ошибка", Text(c.filter.error, style=ERR), ERR, ERR))
         elif c.passed is True:
-            parts.append(Rule(Text(" ОДОБРЕНО ", style=f"bold {GO}"), style=GO, characters="╌"))
+            parts.append(_verdict("ОДОБРЕНО", GO))
         elif c.passed is False:
-            parts.append(Rule(Text(" ОТКАЗАНО ", style=f"bold {ERR}"), style=ERR, characters="╌"))
+            parts.append(_verdict("ОТКАЗАНО", ERR))
 
     if c.queries_agent:
         parts.append(Text(""))
         parts.append(_agent_header("Агент-долгая-память", c.queries_agent))
+        if c.queries_agent.error:
+            parts.append(_box("ошибка", Text(f"{c.queries_agent.error}\nпоиск шёл по тексту разговора", style=ERR), ERR, ERR))
         if not c.queries_agent.running:
-            parts.append(_two(
-                _box(f"Запросы бота · {len(c.queries)}", _bullets(c.queries, FG)),
-                _box(f"Найдено в памяти · {len(c.facts)}", _bullets(c.facts, ASK)),
-            ))
+            nq, nf = len(c.tree), sum(len(f) for _, f in c.tree)
+            parts.append(_box(f"запросы → найдено · {nq} {plural(nq, 'запрос', 'запроса', 'запросов')}, "
+                              f"{nf} {plural(nf, 'факт', 'факта', 'фактов')}", _tree(c.tree)))
 
     if c.responder:
         parts.append(Text(""))
         parts.append(_agent_header("Агент-ответчик", c.responder))
         if c.responder.error:
-            parts.append(Text(f"ошибка: {c.responder.error}", style=ERR))
-        elif not c.responder.running:
-            parts.append(_actions(c.actions))
+            parts.append(_box("ошибка", Text(c.responder.error, style=ERR), ERR, ERR))
+        if not c.responder.running:
+            done = [a for a in c.actions if a.kind in DONE_KINDS]
+            failed = [a for a in c.actions if a.kind == "error"]
+            parts += [_card(a) for a in done]
+            if c.chronicler is None:  # старые циклы журнала: факты тогда писал ответчик
+                parts += [_card(a) for a in c.changes if a.kind in FACT_KINDS]
+            if failed:
+                parts.append(_box("не выполнено", Text("\n".join(a.text for a in failed), style=ERR), ERR, ERR))
+            parts += _rejected(c.actions)
+            if not done and not failed and not c.responder.error:
+                parts.append(Text("промолчал", style=DIM))
+
+    if c.chronicler:
+        parts.append(Text(""))
+        parts.append(_agent_header("Агент-летописец", c.chronicler))
+        if c.chronicler.error:
+            parts.append(_box("ошибка", Text(f"{c.chronicler.error}\nпамять не изменена", style=ERR), ERR, ERR))
+        if not c.chronicler.running:
+            done = [a for a in c.changes if a.kind in FACT_KINDS]
+            failed = [a for a in c.changes if a.kind == "error"]
+            parts += [_card(a) for a in done]
+            if failed:
+                parts.append(_box("не записано", Text("\n".join(a.text for a in failed), style=ERR), ERR, ERR))
+            parts += _rejected(c.changes)
+            if not done and not failed and not c.chronicler.error:
+                parts.append(Text("ничего нового", style=DIM))
 
     return Group(*parts) if parts else Text("цикл только начался", style=DIM)
 
 
-# ── живой бот: сводки из событий ──
-
-
-def trigger_label(t: Trigger) -> str:
-    """Коротко для списка: «пауза 17 с», «15 подряд», «после тишины 40 мин»."""
-    if t.kind == TriggerKind.BURST_PAUSE:
-        return f"пауза {fmt_duration(t.pause_s)}" if t.pause_s is not None else "пауза"
-    if t.kind == TriggerKind.BURST_N:
-        return f"{t.chain_len} подряд"
-    if t.kind == TriggerKind.AFTER_SILENCE:
-        return f"после тишины {fmt_duration(t.pause_s)}" if t.pause_s is not None else "первое сообщение"
-    return str(t.kind)
-
-
-class CycleFeed:
-    """Собирает CycleView из событий бота (tgbot/events.py). apply возвращает изменённый цикл."""
-
-    def __init__(self, cycles: list[CycleView] | None = None):
-        self.cycles = cycles if cycles is not None else []
-        self.by_n: dict[int, CycleView] = {}
-        self.now_step = ""  # что бот делает прямо сейчас
-
-    def apply(self, e: events.Event) -> CycleView | None:
-        if isinstance(e, events.CycleStarted):
-            c = CycleView(at=e.trigger.at, trigger=trigger_label(e.trigger))
-            self.cycles.append(c)
-            self.by_n[e.n] = c
-            return c
-        c = self.by_n.get(getattr(e, "n", -1))
-        if c is None:
-            return None
-        if isinstance(e, events.StepStarted):
-            setattr(c, _AGENT_FIELD[e.step], AgentRun(e.model, running=True))
-            self.now_step = f"{STEP_NAMES.get(e.step, e.step)} · {e.model}"
-        elif isinstance(e, events.StepDone):
-            model = e.calls[-1].model if e.calls else getattr(c, _AGENT_FIELD[e.step]).model
-            setattr(c, _AGENT_FIELD[e.step], AgentRun(
-                model, sum(x.duration_s for x in e.calls), sum(x.cost_usd or 0 for x in e.calls), e.error,
-            ))
-            c.calls += [CallView(e.step, x.model, x.system, x.prompt, x.raw or (x.error or "")) for x in e.calls]
-            self.now_step = ""
-        elif isinstance(e, events.MemoryShifted):
-            c.memory_reason, c.memory_description = e.reason, e.description
-        elif isinstance(e, events.ContextReady):
-            c.messages, c.new_ids, c.summary = list(e.messages), set(e.new_ids), e.summary
-        elif isinstance(e, events.FilterDecided):
-            c.passed = e.passed
-        elif isinstance(e, events.FactsFound):
-            c.queries, c.facts = list(e.queries), [f.text for f in e.facts]
-        elif isinstance(e, events.BotAction):
-            c.actions.append(ActionView(e.kind, e.text, e.target))
-        elif isinstance(e, events.CycleFinished):
-            c.cost_usd, c.tokens = e.cost_usd, e.tokens
-            agents = [c.memory, c.filter, c.queries_agent, c.responder]
-            failed = any(a and a.error for a in agents) or any(a.kind == "error" for a in c.actions)
-            c.status = "ok" if e.answered else ("error" if failed else "silent")
-            self.now_step = ""
-        return c
-
-
-_AGENT_FIELD = {"memory": "memory", "filter": "filter", "queries": "queries_agent", "responder": "responder"}
-
-
 # ── приложение ──
+
+
+def when_label(at: datetime, now: datetime | None = None) -> str:
+    """Сегодня — «15:20:38», раньше — «8 окт 23:41»."""
+    now = now or datetime.now(at.tzinfo)
+    if local(at).date() == local(now).date():
+        return f"{local(at):%H:%M:%S}"
+    return f"{day_month(at)} {local(at):%H:%M}"
+
+
+class ClickTable(DataTable):
+    """Таблица, где одиночный щелчок по ячейке сразу её выбирает (как Enter), а не только подсвечивает."""
+
+    def _on_click(self, event) -> None:
+        # Textual вызывает и этот обработчик, и DataTable._on_click (после него). Базовый выбирает ячейку,
+        # только если курсор уже на ней, поэтому заранее ставим курсор туда, куда щёлкнули
+        meta = event.style.meta
+        if meta.get("row", -1) >= 0 and meta.get("column", -1) >= 0 and not meta.get("out_of_bounds"):
+            self.cursor_coordinate = Coordinate(meta["row"], meta["column"])
+
+
+class EditScreen(ModalScreen):
+    """Окно правки одного значения: поле с текущим значением, «Сохранить» (или Enter), «Удалить» (если можно),
+    Esc — отмена. Возвращает ("save", новое значение), ("delete", None) или None."""
+
+    BINDINGS = [Binding("escape", "cancel", "отмена", priority=True)]  # иначе Esc забирает поле ввода
+    DEFAULT_CSS = f"""
+    EditScreen {{ align: center middle; background: $background 60%; }}
+    #edit-box {{ width: 56; height: auto; border: round {HEAD}; border-title-color: {HEAD}; background: #11171b;
+                 padding: 1 2; }}
+    #edit-box Input {{ width: 1fr; margin-bottom: 1; }}
+    #edit-actions {{ height: 1; }}
+    #edit-actions Button {{ margin-right: 2; }}
+    #edit-delete {{ background: #3a2224; color: {ERR}; }}
+    """
+
+    def __init__(self, title: str, value: str, placeholder: str, deletable: bool = True):
+        super().__init__()
+        self.box_title = title
+        self.value = value
+        self.placeholder = placeholder
+        self.deletable = deletable
+
+    def compose(self) -> ComposeResult:
+        box = Vertical(id="edit-box")
+        box.border_title = self.box_title
+        with box:
+            yield Input(self.value, placeholder=self.placeholder, id="edit-value")
+            with Horizontal(id="edit-actions"):
+                yield Button("Сохранить", id="edit-save", variant="primary")
+                if self.deletable:
+                    yield Button("Удалить", id="edit-delete")
+
+    def on_mount(self) -> None:
+        self.query_one("#edit-value", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._save()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "edit-save":
+            self._save()
+        elif event.button.id == "edit-delete":
+            self.dismiss(("delete", None))
+
+    def _save(self) -> None:
+        value = self.query_one("#edit-value", Input).value.strip()
+        self.dismiss(("save", value) if value or not self.deletable else None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class CallsScreen(ModalScreen):
@@ -301,25 +343,27 @@ class CallsScreen(ModalScreen):
     BINDINGS = [Binding("escape,enter,q", "dismiss", "закрыть")]
     DEFAULT_CSS = f"""
     CallsScreen {{ align: center middle; background: $background 60%; }}
-    #calls {{ width: 90%; height: 90%; border: round {HEAD}; background: #11171b; padding: 0 1; }}
+    #calls {{ width: 92%; height: 90%; border: round {HEAD}; border-title-color: {HEAD};
+              border-subtitle-color: {DIM}; background: #11171b; padding: 0 1; }}
     """
 
-    def __init__(self, cycle: CycleView):
+    def __init__(self, cycle: CycleView, calls: list[CallView]):
         super().__init__()
         self.cycle = cycle
+        self.call_views = calls
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="calls") as box:
-            box.border_title = f"Промпты и ответы · цикл {local(self.cycle.at):%H:%M:%S}"
+            box.border_title = f"Промпты и ответы · цикл {when_label(self.cycle.at)}"
             box.border_subtitle = "Esc закрыть"
             yield Static(self._calls_view())
 
     def _calls_view(self) -> RenderableType:
-        if not self.cycle.calls:
-            return Text("в этом цикле модель не вызывалась", style=DIM)
+        if not self.call_views:
+            return Text("промптов этого цикла нет: модель не вызывалась или подробный лог не найден", style=DIM)
         parts: list[RenderableType] = []
-        for call in self.cycle.calls:
-            parts.append(Rule(Text(f" {STEP_NAMES.get(call.step, call.step)} · {call.model} ", style=HEAD),
+        for call in self.call_views:
+            parts.append(Rule(Text(f" {STEP_NAMES.get(call.step, call.step)} · {call.model} ", style=f"bold {HEAD}"),
                               style=LINE, align="left"))
             parts.append(_box("system", Text(call.system, style=DIM)))
             parts.append(_box("prompt", Text(call.prompt, style=FG)))
@@ -328,39 +372,95 @@ class CallsScreen(ModalScreen):
 
 
 class PanelApp(App):
-    """Панель. С bot=корутина запускает бота внутри и слушает его события; без bot показывает cycles как есть."""
+    """Панель. С bot=корутина запускает бота внутри и слушает его события; без bot показывает cycles как есть.
+    store нужен, чтобы подгружать сообщения циклов из журнала; logs_dir — промпты из details/<номер>.json."""
 
     TITLE = "tg_agent"
     CSS = f"""
     Screen {{ background: #11171b; color: {FG}; }}
+    TabbedContent {{ height: 1fr; }}
+    Tabs {{ height: 1; }}
+    Tabs Underline {{ display: none; }}
+    Tab {{ color: {DIM}; padding: 0 1; }}
+    Tab.-active, Tabs:focus Tab.-active {{ color: {FG}; text-style: bold; background: transparent; }}
+    Tab:hover {{ color: {FG}; }}
+    TabPane {{ padding: 0; }}
     #body {{ height: 1fr; }}
-    #left {{ width: 48; overflow-x: hidden; border: round {LINE}; border-title-color: {HEAD}; border-subtitle-color: {DIM}; }}
+    #models-box, #admin-box {{ padding: 1 1 0 1; }}
+    .block {{ height: auto; border: round {LINE}; border-title-color: {HEAD}; border-subtitle-color: {DIM};
+              padding: 1 2; margin-bottom: 1; }}
+    .admin-row {{ height: 1; margin: 1 0 0 0; }}
+    .admin-row Input {{ width: 28; margin-right: 2; }}
+    .admin-row Button {{ margin-right: 2; }}
+    #names {{ height: auto; max-height: 14; width: 60; margin-bottom: 1; }}
+    #admin-kv {{ height: auto; width: 60; }}
+    #mem-body {{ height: 1fr; }}
+    #mem-left {{ width: 1fr; border: round {LINE}; border-title-color: {HEAD}; border-subtitle-color: {DIM}; }}
+    #mem-searchbar {{ height: 1; margin: 0 0 1 0; }}
+    #mem-search {{ width: 1fr; margin-right: 1; }}
+    #facts {{ height: 1fr; }}
+    .agent-row {{ height: 1; margin-bottom: 1; }}
+    .agent-name {{ width: 24; color: {HEAD}; }}
+    .agent-row Select {{ width: 28; height: 1; margin-right: 2; }}
+    .agent-row SelectCurrent {{ border: none; height: 1; padding: 0 1; background: #1e2528; }}
+    .agent-row Select:focus > SelectCurrent {{ background: #24343a; }}
+    #settings-actions {{ height: 1; margin-top: 1; }}
+    /* кнопки и поля ввода в одну строку, без рамок */
+    Button {{ height: 1; min-width: 12; border: none; padding: 0 2; background: #1e2528; color: {FG}; text-style: bold; }}
+    Button:hover {{ background: #24343a; }}
+    Button:focus {{ background: #2a4048; text-style: bold; }}
+    Button.-primary {{ background: #1f6fd1; color: #ffffff; }}
+    Input {{ height: 1; border: none; padding: 0 1; background: #1e2528; }}
+    Input:focus {{ border: none; background: #24343a; }}
+    #left {{ width: 39; overflow-x: hidden; border: round {LINE}; border-title-color: {HEAD}; border-subtitle-color: {DIM}; }}
     #right {{ width: 1fr; border: round {LINE}; border-title-color: {HEAD}; border-subtitle-color: {DIM};
               padding: 0 1; scrollbar-size-vertical: 1; }}
-    #left:focus-within, #right:focus {{ border: round {HEAD}; }}
     DataTable {{ background: #11171b; height: 1fr; scrollbar-size-vertical: 1; }}
+    /* рамки при фокусе не подсвечиваются: где фокус, видно по курсору */
+    DataTable:focus, VerticalScroll:focus, Select:focus > SelectCurrent {{ border: none; }}
+    /* и не светлеют: Textual по умолчанию подкрашивает таблицу в фокусе и красит курсор в другой цвет */
+    DataTable:focus, DataTable:focus > .datatable--header {{ background-tint: 0%; }}
+    DataTable:focus > .datatable--cursor, DataTable:focus > .datatable--fixed-cursor {{ background: #1d2c31; }}
+    DataTable > .datatable--hover {{ background: transparent; }}
+    #left:focus, #left:focus-within, #right:focus, #right:focus-within {{ border: round {LINE}; }}
     DataTable > .datatable--header {{ background: #11171b; color: {DIM}; }}
     DataTable > .datatable--cursor {{ background: #1d2c31; text-style: bold; }}
-    #bar {{ height: 1; background: #1a2428; }}
-    #status {{ width: 1fr; color: {FG}; padding: 0 1; }}
-    #keys {{ width: auto; color: {FG}; padding: 0 1; }}
     """
     BINDINGS = [
         Binding("q", "quit", "выход"),
-        Binding("enter", "calls", "подробнее", show=False),
+        Binding("enter", "calls", "промпты", show=False),
         Binding("tab", "focus_next", "окно", show=False),
+        Binding("1", "tab('log')", "лог", show=False),
+        Binding("2", "tab('models')", "модели", show=False),
+        Binding("3", "tab('admin')", "админ", show=False),
+        Binding("4", "tab('memory')", "память", show=False),
     ]
 
     def __init__(
         self,
         cycles: list[CycleView],
-        session: SessionView,
         bot: Callable[[], Awaitable[None]] | None = None,
+        store=None,
+        logs_dir: Path | None = None,
+        info: events.BotStarted | None = None,
+        now_step: str = "",
+        conversation: int | None = None,
+        settings: Settings | None = None,
+        env_dir: Path | None = None,
+        ltm=None,
     ):
         super().__init__()
         self.cycles = cycles  # от старых к новым
-        self.session = session
         self.feed = CycleFeed(self.cycles)
+        self.feed.now_step = now_step
+        self.store = store
+        self.logs_dir = Path(logs_dir) if logs_dir else None
+        self.info = info
+        self.conversation = conversation  # сколько сообщений в текущем разговоре
+        self.settings = settings  # те же настройки, что у бота: правка во вкладке применяется сразу
+        self.env_dir = Path(env_dir) if env_dir else None  # куда сохранять (env/); None — только применить
+        self.ltm = ltm  # долгая память для поиска во вкладке «Память» (тот же гибридный поиск, что у бота)
+        self._pending_chat: int | None = None  # новый CHAT_ID из вкладки «Админ», ждёт перезапуска
         self._bot = bot
         self._unsubscribe: Callable[[], None] | None = None
         self._selected: CycleView | None = None
@@ -368,30 +468,225 @@ class PanelApp(App):
         self._blink = False
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="body"):
-            table = DataTable(id="left", cursor_type="row", zebra_stripes=False,
-                              cursor_foreground_priority="renderable")  # цвет итога и под курсором
-            table.border_title = "Триггеры"
-            table.border_subtitle = f"[{GO}]ответил[/] · [{ERR}]не ответил[/] · [{RUN}]идёт[/]"
-            yield table
-            right = VerticalScroll(id="right")
-            right.can_focus = True
-            with right:
-                yield Static(id="detail")
-        with Horizontal(id="bar"):
-            yield Static(id="status")
-            yield Static(f"[{DIM}]Tab[/] окно  [{DIM}]↑↓[/] листать  [{DIM}]Enter[/] промпты  [{DIM}]q[/] выход",
-                         id="keys")
+        with TabbedContent(id="tabs", initial="log"):
+            with TabPane("Лог", id="log"):
+                with Horizontal(id="body"):
+                    table = DataTable(id="left", cursor_type="row", zebra_stripes=False,
+                                      cursor_foreground_priority="renderable")  # цвет итога и под курсором
+                    table.border_title = "Циклы"
+                    table.border_subtitle = f"[{GO}]ответил[/] · [{DIM}]молчал[/] · [{ERR}]ошибка[/] · [{RUN}]идёт[/]"
+                    yield table
+                    right = VerticalScroll(id="right")
+                    right.can_focus = True
+                    with right:
+                        yield Static(id="detail")
+            with TabPane("Модели", id="models"):
+                yield from self._models_form()
+            with TabPane("Админ", id="admin"):
+                yield from self._admin_form()
+            with TabPane("Память", id="memory"):
+                with Horizontal(id="mem-body"):
+                    left = Vertical(id="mem-left")
+                    left.border_title = "Долгая память"
+                    with left:
+                        with Horizontal(id="mem-searchbar"):
+                            yield Input(placeholder="фраза — поиск тем же поиском, что у бота; пусто — все факты",
+                                        id="mem-search")
+                            yield Button("Найти", id="mem-find")
+                        facts = DataTable(id="facts", cursor_type="row")
+                        facts.add_column("id", width=5)
+                        facts.add_column(Text("близость", justify="right"), width=8)
+                        facts.add_column("факт", width=80)
+                        facts.add_column("обновлён", width=13)
+                        yield facts
+
+    # вкладка «Модели»: модель и effort каждого агента
+
+    @staticmethod
+    def _block(title: str, subtitle: str = "", **kw) -> Vertical:
+        """Блок с рамкой и заголовком, как «Циклы» на «Логе»."""
+        block = Vertical(classes="block", **kw)
+        block.border_title = title
+        block.border_subtitle = subtitle
+        return block
+
+    def _models_form(self) -> ComposeResult:
+        with VerticalScroll(id="models-box"), self._block("Модели агентов"):
+            if self.settings is None:
+                yield Static("настройки доступны, когда бот запущен", classes="agent-name")
+                return
+            for agent in AGENTS:
+                model = getattr(self.settings, f"{agent}_model")
+                effort = getattr(self.settings, f"{agent}_effort") or DEFAULT_EFFORT
+                models = MODELS if model in MODELS else (*MODELS, model)
+                with Horizontal(classes="agent-row"):
+                    yield Label(STEP_NAMES[agent], classes="agent-name")
+                    yield Select([(m, m) for m in models], value=model, allow_blank=False, id=f"{agent}-model")
+                    yield Select([(e, e) for e in (DEFAULT_EFFORT, *EFFORTS)], value=effort, allow_blank=False,
+                                 id=f"{agent}-effort")
+            with Horizontal(id="settings-actions"):
+                yield Button("Сохранить", id="save", variant="primary")
+
+    # вкладка «Админ»: бот, админ, имена участников
+
+    def _admin_form(self) -> ComposeResult:
+        with VerticalScroll(id="admin-box"):
+            with self._block("Бот"):
+                # чат и админ: щелчок или Enter по строке — правка
+                yield ClickTable(id="admin-kv", cursor_type="row", show_header=False)
+            with self._block("Имена в чате", "ник → имя, как /name"):
+                if self.store is None:
+                    yield Static("доступно, когда бот запущен", classes="agent-name")
+                    return
+                names = ClickTable(id="names", cursor_type="cell")  # щелчок или Enter по нику или имени — правка
+                names.add_columns("ник", "имя")
+                yield names
+                with Horizontal(classes="admin-row"):
+                    yield Input(placeholder="@ник", id="name-tag")
+                    yield Input(placeholder="имя", id="name-value")
+                    yield Button("Задать", id="set-name")
+
+    def refresh_names(self) -> None:
+        if self.store is None:
+            return
+        table = self.query_one("#names", DataTable)
+        table.clear()
+        for tag, name in self.store.names():
+            table.add_row(f"@{tag}", name, key=tag)
+
+    def edit_admin_row(self, key: str) -> None:
+        """Щелчок или Enter по строке «чат» или «админ» — окно правки."""
+        if self.settings is None:
+            return
+        if key == "chat":
+            value = str(self._pending_chat or self.settings.chat_id or "")
+            screen = EditScreen("Чат (id, применится после перезапуска бота)", value, "-100…", deletable=False)
+        else:
+            screen = EditScreen("Админ: Telegram id, только ему можно /name", str(self.settings.admin_id or ""),
+                                "пусто — никому", deletable=False)
+        self.push_screen(screen, lambda result: self._admin_edited(key, result))
+
+    def _admin_edited(self, key: str, result) -> None:
+        if result is None:
+            return
+        raw = result[1]
+        if raw and not raw.lstrip("-").isdigit():
+            self.notify("id — это число", severity="error")
+            return
+        if key == "chat":
+            if not raw:
+                return
+            # чат меняется только после перезапуска: бот пишет в чат, который запомнил при старте
+            self._pending_chat = int(raw) if int(raw) != self.settings.chat_id else None
+            if self.env_dir is not None:
+                write_env(self.env_dir / TELEGRAM_ENV, {"CHAT_ID": raw})
+            self.notify(f"чат {raw}: применится после перезапуска бота", title="Чат")
+        else:
+            self.settings.admin_id = int(raw or 0)  # бот читает его при каждой команде /name
+            if self.env_dir is not None:
+                write_env(self.env_dir / TELEGRAM_ENV, {"ADMIN_ID": raw})
+            self.notify(f"админ: {raw or 'никто'}", title="Админ")
+        self.refresh_info()
+
+    def set_name(self) -> None:
+        tag = self.query_one("#name-tag", Input).value.strip().lstrip("@")
+        name = self.query_one("#name-value", Input).value.strip()
+        if not tag or not name or len(name) > 40:
+            self.notify("нужны ник и имя (до 40 символов)", severity="error")
+            return
+        n = self.store.set_name(tag, name)
+        self.query_one("#name-tag", Input).value = ""
+        self.query_one("#name-value", Input).value = ""
+        self.refresh_names()
+        self.notify(f"@{tag.lower()} теперь {name}" + (f", переименовано {n} сообщ." if n else ""), title="Имена")
+
+    def delete_name(self, tag: str) -> None:
+        if self.store.delete_name(tag):
+            self.refresh_names()
+            self.notify(f"имя для @{tag} убрано", title="Имена")
+
+    def on_data_table_cell_selected(self, event: DataTable.CellSelected) -> None:
+        """Щелчок или Enter по нику или имени в таблице имён — окно правки."""
+        if event.data_table.id != "names":
+            return
+        tag = event.cell_key.row_key.value
+        name = dict(self.store.names()).get(tag, "")
+        if event.coordinate.column == 0:
+            screen = EditScreen(f"Ник для «{name}»", f"@{tag}", "@ник")
+        else:
+            screen = EditScreen(f"Имя для @{tag}", name, "имя")
+        self.push_screen(screen, lambda result: self._edited(tag, name, event.coordinate.column, result))
+
+    def _edited(self, tag: str, name: str, column: int, result) -> None:
+        if result is None:
+            return
+        action, value = result
+        if action == "delete":
+            self.delete_name(tag)
+            return
+        if column == 0:  # новый ник: имя переезжает на него
+            new_tag = value.lstrip("@").lower()
+            if not new_tag or new_tag == tag:
+                return
+            self.store.delete_name(tag)
+            n = self.store.set_name(new_tag, name)
+            self.notify(f"@{tag} → @{new_tag}" + (f", переименовано {n} сообщ." if n else ""), title="Имена")
+        else:
+            if len(value) > 40 or value == name:
+                return
+            n = self.store.set_name(tag, value)
+            self.notify(f"@{tag} теперь {value}" + (f", переименовано {n} сообщ." if n else ""), title="Имена")
+        self.refresh_names()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        actions = {"save": self.save_settings,
+                   "set-name": self.set_name, "mem-find": self.refresh_memory}
+        if event.button.id in actions:
+            actions[event.button.id]()
+
+    def save_settings(self) -> None:
+        """Значения из формы — в настройки бота (модели и effort читаются на каждом вызове) и в .env."""
+        s = self.settings
+        changed = []
+        for agent in AGENTS:
+            model = self.query_one(f"#{agent}-model", Select).value
+            effort = self.query_one(f"#{agent}-effort", Select).value
+            effort = "" if effort == DEFAULT_EFFORT else effort
+            if (model, effort) != (getattr(s, f"{agent}_model"), getattr(s, f"{agent}_effort")):
+                changed.append(STEP_NAMES[agent])
+            setattr(s, f"{agent}_model", model)
+            setattr(s, f"{agent}_effort", effort)
+        if self.info is not None:
+            self.info.models = {a: getattr(s, f"{a}_model") for a in AGENTS}
+        self.refresh_info()
+        if self.env_dir is not None:
+            try:
+                s.save_env(self.env_dir / MODELS_ENV)
+            except OSError as e:
+                self.notify(f"не удалось записать {self.env_dir / MODELS_ENV}: {e}", severity="error")
+                return
+        self.notify(("изменено: " + ", ".join(changed)) if changed else "ничего не изменилось", title="Настройки")
+
+    def action_tab(self, tab: str) -> None:
+        """Переключает вкладку. Фокус переносится внутрь неё: TabbedContent возвращает вкладку,
+        в которой остался фокус."""
+        tabs = self.query_one(TabbedContent)
+        tabs.active = tab
+        # курсор — в таблицы, не в поля ввода: иначе следующая цифра вкладки напечатается в поле
+        target = {"log": "#left", "models": "#models-box Select", "admin": "#admin-kv", "memory": "#facts"}[tab]
+        widgets = self.query(target)
+        (widgets.first() if widgets else tabs.query_one(f"#{tab}")).focus()
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_column("время", key="time", width=9)
-        table.add_column("триггер", key="trigger", width=20)
-        table.add_column(Text("$", justify="right"), key="cost", width=8)
+        table.add_column("время", key="time", width=17)  # забирает всю ширину: длительность и цена у правого края
+        table.add_column(Text("длилось", justify="right"), key="dur", width=7)
+        table.add_column(Text("$", justify="right"), key="cost", width=6)
+        self.refresh_info()
+        self.refresh_names()
         self.refresh_list()
         table.focus()
         self.set_interval(0.6, self._tick)
-        self.set_interval(15, self.refresh_status)
         if self._bot is not None:
             self._unsubscribe = events.subscribe(self.on_bot_event)
             self.run_worker(self._run_bot(), exit_on_error=False)
@@ -408,17 +703,65 @@ class PanelApp(App):
             self.notify(f"{type(e).__name__}: {e}", title="Бот остановился", severity="error", timeout=600)
 
     # события живого бота
+    # вкладка «Память»: факты долгой памяти, поиск, память о чате
+
+    def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        if event.pane.id == "memory":
+            self.refresh_memory()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "mem-search":  # Enter в строке поиска = «Найти»
+            self.refresh_memory()
+
+    def refresh_memory(self) -> None:
+        """Факты по фразе из строки поиска: гибридный поиск, как у бота, с близостью по эмбеддингам;
+        пустая строка — все факты, свежие сверху. Считается в фоне: эмбеддинг фразы не мгновенный."""
+        if self.store is None:
+            return
+        query = self.query_one("#mem-search", Input).value.strip()
+        self.run_worker(self._load_facts(query), group="memory", exclusive=True)
+
+    async def _load_facts(self, query: str) -> None:
+        if query and self.ltm is not None:
+            found = await asyncio.to_thread(self.ltm.search_scored, query, 30)
+        else:
+            facts = sorted((f for f, _ in await asyncio.to_thread(self.store.all_facts)),
+                           key=lambda f: f.updated_at, reverse=True)
+            if query:  # без модели эмбеддингов — простой поиск по подстроке
+                facts = [f for f in facts if query.lower() in f.text.lower()]
+            found = [(f, None) for f in facts]
+        table = self.query_one("#facts", DataTable)
+        table.clear()
+        for f, score in found:
+            table.add_row(f.id, Text("" if score is None else f"{score:.2f}", style=DIM, justify="right"),
+                          f.text, when_label(f.updated_at))
+        total = len(self.store.all_facts())
+        self.query_one("#mem-left").border_subtitle = (
+            f"«{query}»: {len(found)} из {total}" if query else f"{total} {plural(total, 'факт', 'факта', 'фактов')}")
+
     def on_bot_event(self, e: events.Event) -> None:
+        if isinstance(e, events.BotStarted):
+            self.info = e
+            self.refresh_info()
+            return
+        if isinstance(e, events.ChatMessage):
+            if self.conversation is not None:
+                self.conversation += 1
+            return
         c = self.feed.apply(e)
-        self.session.now_step = self.feed.now_step
-        if isinstance(e, (events.CycleStarted, events.CycleFinished)):
+        if isinstance(e, events.ContextReady):
+            self.conversation = len(e.messages)
+        if isinstance(e, events.CycleStarted):
             self.refresh_list()
             return
-        if c is not None and c is self.selected():
+        if isinstance(e, events.CycleFinished) and c is not None:
+            self._update_row(c)
+            if self.query_one(TabbedContent).active == "memory":  # летописец мог что-то поменять
+                self.refresh_memory()
+        if c is not None and c is self._selected:
             self.show_selected()
-        self.refresh_status()
 
-    # список: свежие сверху
+    # лента: свежие сверху
     def _ordered(self) -> list[CycleView]:
         return list(reversed(self.cycles))
 
@@ -427,14 +770,26 @@ class PanelApp(App):
         return str(id(c))
 
     def _row(self, c: CycleView) -> tuple[Text, Text, Text]:
-        color = STATUS_COLOR[c.status]
+        color = STATUS_COLOR.get(c.status, DIM)
         blink = c.status == "running" and self._blink
-        cost = "…" if c.cost_usd is None else f"{c.cost_usd:.4f}"
+        if c.cost_usd is None:
+            cost = "…"
+        else:
+            cost = f"{c.cost_usd:.4f}"[1:] if c.cost_usd < 1 else f"{c.cost_usd:.2f}"  # «.0070»: колонка узкая
+        dur = "…" if c.duration_s is None else f"{c.duration_s:.1f} с" if c.duration_s < 60 else f"{c.duration_s / 60:.0f} мин"
         return (
-            Text(f"{local(c.at):%H:%M:%S}", style=DIM if blink else color),
-            Text(c.trigger, style=color),
+            Text(when_label(c.at), style=DIM if blink else color),
+            Text(dur, style=color, justify="right"),
             Text(cost, style=color, justify="right"),
         )
+
+    def _update_row(self, c: CycleView) -> None:
+        table = self.query_one(DataTable)
+        try:
+            for key, cell in zip(("time", "dur", "cost"), self._row(c)):
+                table.update_cell(self._key(c), key, cell)
+        except Exception:
+            self.refresh_list()
 
     def refresh_list(self) -> None:
         table = self.query_one(DataTable)
@@ -442,16 +797,24 @@ class PanelApp(App):
         table.clear()
         for c in ordered:
             table.add_row(*self._row(c), key=self._key(c))
-        table.border_title = f"Триггеры · {len(self.cycles)}"
         if ordered:
             keep = self._selected if (self._selected in ordered and not self._follow) else ordered[0]
             table.move_cursor(row=ordered.index(keep), animate=False)
             self._selected = keep
         self.show_selected()
-        self.refresh_status()
 
     def selected(self) -> CycleView | None:
         return self._selected
+
+    def _resolve(self, c: CycleView) -> None:
+        """Цикл из журнала: сообщения и цели действий подгружаются из базы, когда цикл открыли."""
+        if self.store is None:
+            return
+        if not c.messages and c.message_ids:
+            c.messages = [m for i in c.message_ids if (m := self.store.get_message(i))]
+        for a in c.actions:
+            if a.target is None and a.target_id:
+                a.target = self.store.get_message(a.target_id)
 
     def show_selected(self) -> None:
         c = self.selected()
@@ -461,23 +824,28 @@ class PanelApp(App):
             right.border_title = "Цикл"
             detail.update(Text("циклов пока не было", style=DIM))
             return
-        right.border_title = f"Цикл {local(c.at):%H:%M:%S}"
-        right.border_subtitle = "Enter — промпты и ответы моделей"
+        self._resolve(c)
+        if c.status == "running":
+            right.border_title = f"Цикл {when_label(c.at)} · {c.trigger} · идёт…"
+        else:
+            right.border_title = f"Цикл {when_label(c.at)} · {c.trigger} · {c.duration_s or 0:.1f} с · ${c.cost_usd or 0:.4f}"
         detail.update(render_cycle(c))
 
-    def refresh_status(self) -> None:
-        done = [c for c in self.cycles if c.status != "running"]
-        answered = sum(c.status == "ok" for c in done)
-        tokens = sum(c.tokens for c in done)
-        cost = sum(c.cost_usd or 0 for c in done)
-        mins = int((datetime.now(self.session.started.tzinfo) - self.session.started).total_seconds() // 60)
-        now = f"[{RUN}]{self.session.now_step}…[/]" if self.session.now_step else f"[{DIM}]ждёт сообщений[/]"
-        tok = f"{tokens / 1000:.0f}k" if tokens >= 1000 else str(tokens)
-        self.query_one("#status", Static).update(
-            f"[{DIM}]сессия[/] {mins // 60}:{mins % 60:02d}  [{LINE}]│[/]  "
-            f"[{DIM}]циклов[/] {len(self.cycles)} [{DIM}]· ответов[/] {answered}  [{LINE}]│[/]  "
-            f"{tok} [{DIM}]токенов ·[/] ${cost:.3f}  [{LINE}]│[/]  [{DIM}]сейчас:[/] {now}"
-        )
+    def refresh_info(self) -> None:
+        """«Админ»: строки «чат» и «админ»."""
+        table = self.query_one("#admin-kv", DataTable)
+        if not table.columns:
+            table.add_column("", width=8)
+            table.add_column("")
+        table.clear()
+        chat = self.settings.chat_id if self.settings else (self.info.chat_id if self.info else None)
+        chat_text = Text(str(chat) if chat else "—", style=FG)
+        if self._pending_chat is not None:
+            chat_text.append(f"  → {self._pending_chat} после перезапуска", style=RUN)
+        table.add_row(Text("чат", style=DIM), chat_text, key="chat")
+        if self.settings is not None:
+            admin = self.settings.admin_id
+            table.add_row(Text("админ", style=DIM), Text(str(admin) if admin else "никто", style=FG), key="admin")
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         ordered = self._ordered()
@@ -491,12 +859,27 @@ class PanelApp(App):
             self.query_one("#right", VerticalScroll).scroll_home(animate=False)
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        self.action_calls()
+        if event.data_table.id == "left":  # Enter в ленте циклов; в таблице фактов — ничего
+            self.action_calls()
+        elif event.data_table.id == "admin-kv":
+            self.edit_admin_row(event.row_key.value)
 
     def action_calls(self) -> None:
         c = self.selected()
         if c is not None:
-            self.push_screen(CallsScreen(c))
+            self.push_screen(CallsScreen(c, c.calls or self._load_calls(c)))
+
+    def _load_calls(self, c: CycleView) -> list[CallView]:
+        """Промпты цикла из подробного лога details/<номер>.json."""
+        if self.logs_dir is None or c.n is None:
+            return []
+        path = self.logs_dir / "details" / f"{c.n}.json"
+        try:
+            steps = json.loads(path.read_text(encoding="utf-8")).get("steps", [])
+        except (OSError, ValueError):
+            return []
+        return [CallView(s.get("step", ""), s.get("model", ""), s.get("system", ""), s.get("prompt", ""),
+                         s.get("raw") or s.get("error") or "") for s in steps]
 
     def _tick(self) -> None:
         running = [c for c in self.cycles if c.status == "running"]
@@ -505,7 +888,10 @@ class PanelApp(App):
         self._blink = not self._blink
         table = self.query_one(DataTable)
         for c in running:
-            table.update_cell(self._key(c), "time", self._row(c)[0])
+            try:
+                table.update_cell(self._key(c), "time", self._row(c)[0])
+            except Exception:
+                pass
 
 
 class PanelLogHandler(logging.Handler):
