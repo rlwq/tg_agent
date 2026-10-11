@@ -53,7 +53,7 @@ class Settings:
 
     # Модель и effort каждого агента. Пустой effort = дефолт модели
     vision_model: str = "claude-haiku-5-5"
-    vision_effort: str = "low"
+    vision_effort: str = ""  # дефолт модели: на low модель списывала описание соседнего фото из разговора
     filter_model: str = "claude-haiku-5-5"
     filter_effort: str = "low"
     chat_memory_model: str = "claude-haiku-5-5"
@@ -102,10 +102,7 @@ class Settings:
         for agent in AGENTS:
             for field in ("model", "effort"):
                 key = f"{agent}_{field}"
-                old = {"associations": "QUERIES", "chat_memory": "MEMORY"}.get(agent)  # прежние имена агентов
-                old = f"{old}_{field}".upper() if old else None
-                value = env.get(key.upper(), env.get(old, getattr(s, key)) if old else getattr(s, key))
-                setattr(s, key, value.strip())
+                setattr(s, key, env.get(key.upper(), getattr(s, key)).strip())
             effort = getattr(s, f"{agent}_effort")
             if effort and effort not in EFFORTS:
                 raise ValueError(f"{agent.upper()}_EFFORT={effort}: допустимо {', '.join(EFFORTS)} или пусто")

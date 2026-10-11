@@ -1,7 +1,21 @@
-__pycache__
+# секреты и настройки: в репозитории только примеры env/*.env.example
 .env
-data
-.venv
-*.egg-info
+.env.*
 env/*.env
-.env.bak
+
+# данные бота: база, логи, журнал циклов
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# редакторы и система
+.DS_Store
+.idea/
+.vscode/

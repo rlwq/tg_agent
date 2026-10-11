@@ -28,13 +28,13 @@ def test_defaults(env):
     s = Settings.from_env()
     assert s.telegram_token == "" and s.chat_id == 0 and s.data_dir == Path("data")
     assert s.timezone == "UTC"
-    assert s.vision_model == "claude-haiku-5-5" and s.vision_effort == "low"
+    assert s.vision_model == "claude-haiku-5-5" and s.vision_effort == ""
     assert s.filter_model == "claude-haiku-5-5" and s.filter_effort == "low"
     assert s.chat_memory_model == "claude-haiku-5-5" and s.chat_memory_effort == ""
     assert s.associations_model == "claude-haiku-5-5" and s.associations_effort == "low"
     assert s.chronicler_model == "claude-haiku-5-5" and s.chronicler_effort == ""
     assert s.responder_model == "claude-opus-5-5" and s.responder_effort == ""
-    assert s.effort_by_step() == {"vision": "low", "filter": "low", "associations": "low"}
+    assert s.effort_by_step() == {"filter": "low", "associations": "low"}
     assert (s.memory_max_messages, s.memory_max_tokens, s.memory_keep_messages, s.memory_max_words) == (40, 3000, 15, 300)
     assert (s.search_per_query_k, s.search_k) == (10, 200) and not hasattr(s, "queries_max")
     for gone in ("cheap_model", "recent_for_responder", "safety_max_messages", "safety_max_tokens"):
@@ -58,7 +58,7 @@ def test_from_env(env):
     assert s.responder_model == "claude-sonnet-5-5" and s.responder_effort == "high"
     assert s.filter_effort == "" and s.chat_memory_model == "claude-opus-5-5"
     assert s.embeddings == "hash"
-    assert s.effort_by_step() == {"vision": "low", "associations": "medium", "responder": "high"}
+    assert s.effort_by_step() == {"associations": "medium", "responder": "high"}
 
 
 def test_empty_values(env):

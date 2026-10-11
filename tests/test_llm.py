@@ -227,7 +227,7 @@ async def test_anthropic_image_goes_before_text():
     assert [b["type"] for b in content] == ["image", "image", "text"]
     assert content[0]["source"] == {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}
     assert content[1]["source"]["media_type"] == "image/png"
-    assert client.messages.kwargs[0]["output_config"]["effort"] == "low"  # DEFAULT_EFFORT для vision
+    assert "effort" not in client.messages.kwargs[0]["output_config"]  # зрение идёт с дефолтом модели
 
 
 async def test_anthropic_at_most_three_cached_parts():

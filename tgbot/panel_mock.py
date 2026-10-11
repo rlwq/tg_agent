@@ -149,7 +149,7 @@ def mock_cycles() -> list[CycleView]:
 def main() -> None:
     set_timezone("Europe/Chisinau")
     info = BotStarted("Бот", "dacha_bot", -1001234567890,
-                      {"filter": HAIKU, "chat_memory": HAIKU, "associations": HAIKU, "chronicler": HAIKU, "responder": SONNET}, 40)
+                      {"vision": HAIKU, "filter": HAIKU, "chat_memory": HAIKU, "associations": HAIKU, "chronicler": HAIKU, "responder": SONNET}, 40)
     store = Store(":memory:")  # имена для вкладки «Админ»; база в памяти, настоящую макет не трогает
     store.set_name("vova", "Вова")
     PanelApp(mock_cycles(), info=info, now_step="агент-ассоциаций", conversation=14,
