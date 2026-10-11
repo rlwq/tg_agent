@@ -104,7 +104,7 @@ async def run_bot(settings: Settings, embedder: Embedder, store: Store, handle_s
             author = None
             if tg.from_user and tg.from_user.id != me.id:  # имя из /name по нику, иначе подпись в Telegram
                 author = store.author_name(tg.from_user.username, tg.from_user.full_name)
-            m = to_message(tg, me.id, author)
+            m = to_message(tg, me.id, author, names=dict(store.names()))
             store.add_message(m)
             emit(ChatMessage(m))
             log.info(f"← {msg_ref(m)}")

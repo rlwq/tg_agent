@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from dataclasses import dataclass
@@ -20,7 +21,8 @@ Prompt = str | list[str]
 
 class LLM(Protocol):
     async def json(
-        self, step: str, model: str, system: str, prompt: Prompt, schema: dict, max_tokens: int = 4000
+        self, step: str, model: str, system: str, prompt: Prompt, schema: dict, max_tokens: int = 4000,
+        images: list[bytes] | None = None,
     ) -> LLMCall: ...
 
 
@@ -137,7 +139,8 @@ class BaseLLM:
     """Общая логика повтора. Наследник реализует _complete → Completion."""
 
     async def _complete(
-        self, step: str, model: str, system: str, parts: list[str], schema: dict, max_tokens: int
+        self, step: str, model: str, system: str, parts: list[str], schema: dict, max_tokens: int,
+        images: list[bytes] | None = None,
     ) -> Completion:
         raise NotImplementedError
 
@@ -145,8 +148,10 @@ class BaseLLM:
         return parse_json(raw, schema)
 
     async def json(
-        self, step: str, model: str, system: str, prompt: Prompt, schema: dict, max_tokens: int = 4000
+        self, step: str, model: str, system: str, prompt: Prompt, schema: dict, max_tokens: int = 4000,
+        images: list[bytes] | None = None,
     ) -> LLMCall:
+        """images — картинки (байты файла), модель видит их перед текстом промпта."""
         parts = [prompt] if isinstance(prompt, str) else list(prompt)
         text = "\n\n".join(parts)  # для лога: промпт целиком
         calls: list[LLMCall] = []
@@ -155,7 +160,7 @@ class BaseLLM:
             calls.append(call)
             t0 = time.monotonic()
             try:
-                c = await self._complete(step, model, system, parts, schema, max_tokens)
+                c = await self._complete(step, model, system, parts, schema, max_tokens, images)
             except StepFailed:
                 raise
             except Exception as e:  # ошибки API и сети: SDK уже сам повторял
@@ -199,7 +204,7 @@ def supports_effort(model: str) -> bool:
 
 
 # уровень effort по шагу, если не передан явно (в проде его задают настройки, см. Settings.effort_by_step)
-DEFAULT_EFFORT = {"filter": "low", "associations": "low"}
+DEFAULT_EFFORT = {"vision": "low", "filter": "low", "associations": "low"}
 
 CACHE = {"type": "ephemeral"}  # 5 минут; каждое чтение продлевает
 # Потолок ответа модели: «без лимита» для шагов, где модель может долго думать (thinking входит в max_tokens).
@@ -207,6 +212,17 @@ CACHE = {"type": "ephemeral"}  # 5 минут; каждое чтение про�
 MAX_OUTPUT = 64000
 STREAM_FROM = 16000  # с этого max_tokens запрос идёт стримом: без него SDK отказывает в долгих запросах
 MAX_CACHED_PARTS = 3  # всего точек кеша не больше 4: system и до трёх частей prompt
+
+
+def image_type(data: bytes) -> str:
+    """Тип картинки по первым байтам файла (Telegram отдаёт фото в JPEG)."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/jpeg"
 
 
 class AnthropicLLM(BaseLLM):
@@ -224,14 +240,20 @@ class AnthropicLLM(BaseLLM):
         self.effort = DEFAULT_EFFORT if effort is None else effort
 
     async def _complete(
-        self, step: str, model: str, system: str, parts: list[str], schema: dict, max_tokens: int
+        self, step: str, model: str, system: str, parts: list[str], schema: dict, max_tokens: int,
+        images: list[bytes] | None = None,
     ) -> Completion:
         output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
         effort = (self.effort() if callable(self.effort) else self.effort).get(step)
         if effort and supports_effort(model):
             output_config["effort"] = effort
         cached = set(range(len(parts) - 1)[:MAX_CACHED_PARTS])
-        content = [
+        content: list[dict[str, Any]] = [
+            {"type": "image", "source": {"type": "base64", "media_type": image_type(img),
+                                         "data": base64.b64encode(img).decode()}}
+            for img in images or []
+        ]
+        content += [
             {"type": "text", "text": p, **({"cache_control": CACHE} if i in cached else {})}
             for i, p in enumerate(parts)
         ]

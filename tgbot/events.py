@@ -42,7 +42,7 @@ class CycleStarted:
 
 @dataclass
 class StepStarted:
-    """Агент начал работу. step: memory, filter, queries, chronicler, responder."""
+    """Агент начал работу. step: vision, chat_memory, filter, associations, chronicler, responder."""
 
     n: int
     step: str
@@ -69,6 +69,16 @@ class MemoryShifted:
     cut: int = 0  # сколько сообщений ушло из текущего разговора в память
     left: int = 0  # сколько осталось в разговоре
     words: int = 0  # длина памяти о чате после переписывания
+
+
+@dataclass
+class PhotoSeen:
+    """Шаг «зрение» разобрался с фото из сообщения: описание, которое встало в его текст, или ошибка."""
+
+    n: int
+    message: Message  # как было до описания
+    description: str | None = None
+    error: str | None = None
 
 
 @dataclass
@@ -131,7 +141,7 @@ class CycleFinished:
 
 
 Event = (
-    BotStarted | ChatMessage | CycleStarted | StepStarted | StepDone | MemoryShifted | ContextReady
+    BotStarted | ChatMessage | CycleStarted | StepStarted | StepDone | PhotoSeen | MemoryShifted | ContextReady
     | FilterDecided | FactsFound | BotAction | FactChanged | CycleFinished
 )
 

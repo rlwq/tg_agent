@@ -13,6 +13,8 @@ from tgbot.memory.world import HashEmbedder, WorldMemory
 from tgbot.memory.short_term import ShortTermMemory
 from tgbot.models import Message, Trigger, TriggerKind
 from tgbot.orchestrator import Orchestrator
+from textual.widgets import TabbedContent
+
 from tgbot.panel import PanelApp, render_cycle, when_label
 from tgbot.storage import Store
 
@@ -34,6 +36,9 @@ class FakeChat:
 
     async def message(self, text):
         return await self.answer(None, text)
+
+    async def photo(self, file_id):
+        return b"JPEG"
 
     async def typing(self):
         self.typed = getattr(self, "typed", 0) + 1
@@ -158,7 +163,7 @@ async def test_feed_statuses_silent_error_and_send_failure(tmp_path):
     assert c.chronicler.error.startswith("ошибка API")
     render_cycle(c)
     assert [q for q, _ in c.tree][:2] == ["автор: Вова", "автор: Тимур"]
-    assert len(c.tree) == 3 and c.tree[2][0].startswith("сегодня матч")  # поиск по тексту
+    assert len(c.tree) == 2  # запросов нет: ищем только по авторам, весь разговор запросом не идёт
 
 
 async def test_feed_chat_memory_and_running_step(tmp_path):
@@ -181,8 +186,32 @@ async def test_feed_chat_memory_and_running_step(tmp_path):
     assert seen_steps == ["агент памяти о чате", "агент-фильтр"]
     assert c.memory_reason == "в текущем разговоре 3 сообщения"
     assert (c.memory_cut, c.memory_left, c.memory_words) == (2, 1, 6)
-    assert c.summary == "Спорят о матче (9 окт 15:00)." and [m.id for m in c.messages] == ["3"]
+    # цикл показывает то, что видели его агенты: разговор и память о чате до сокращения
+    assert c.summary == "" and [m.id for m in c.messages] == ["1", "2", "3"]
     render_cycle(c)
+
+
+async def test_feed_and_journal_keep_what_vision_saw(tmp_path):
+    llm = FakeLLM({"vision": [{"description": "кот в шарфе"}, RuntimeError("500")], "filter": [SKIP]})
+    orch_feed = CycleFeed()
+    unsubscribe = events.subscribe(orch_feed.apply)
+    try:
+        orch, store = make(tmp_path, llm)
+        store.add_message(Message("4", "Вова", "[фото]", T0 + timedelta(seconds=3), photo="a"))
+        store.add_message(Message("5", "Тимур", "[фото]", T0 + timedelta(seconds=4), photo="b"))
+        await orch.run_cycle(trig())
+    finally:
+        unsubscribe()
+    [c] = orch_feed.cycles
+    assert c.vision is not None and c.vision.error and c.status == "error"
+    assert [(a.kind, a.text, a.target.author) for a in c.seen][0] == ("seen", "кот в шарфе", "Вова")
+    assert c.seen[1].kind == "error" and "500" in c.seen[1].text
+    assert c.messages[3].text == "[фото: кот в шарфе]" and c.messages[4].text == "[фото]"
+    render_cycle(c)
+    back = cycle_from_dict(cycle_to_dict(c))
+    assert [(a.kind, a.text, a.target_id) for a in back.seen] == [("seen", "кот в шарфе", "4"), ("error", c.seen[1].text, "5")]
+    assert back.vision.error == c.vision.error
+    render_cycle(back)  # цикл из журнала, сообщения ещё не подгружены
 
 
 async def test_journal_writes_and_loads_cycles(tmp_path):
@@ -300,6 +329,66 @@ async def test_settings_tab_applies_and_saves(tmp_path):
     assert text.startswith("# Модели\n")  # остальное не тронуто
     assert "RESPONDER_MODEL=claude-sonnet-5-5" in text and "CHRONICLER_EFFORT=high" in text
     assert "FILTER_EFFORT=\n" in text and text.count("FILTER_MODEL=") == 1
+
+
+async def test_prompts_tab_edits_and_saves(prompts_dir):
+    from textual.widgets import DataTable, Static, TextArea
+
+    from tgbot import prompts
+
+    app = PanelApp([])
+    async with app.run_test(size=(150, 40)) as pilot:
+        await pilot.press("5")
+        await pilot.pause()
+        plist = app.query_one("#prompt-list", DataTable)
+        system, template = app.query_one("#prompt-system", TextArea), app.query_one("#prompt-prompt", TextArea)
+        assert app.query_one(TabbedContent).active == "prompts" and plist.row_count == len(prompts.AGENTS) == 6
+        # первый агент открыт сразу: два поля друг над другом
+        assert (system.text, template.text) == (prompts.text("vision", "system"), prompts.text("vision", "prompt"))
+        assert system.region.y < template.region.y
+
+        for _ in range(prompts.AGENTS.index("associations")):
+            await pilot.press("down")
+        await pilot.pause()
+        assert (system.text, template.text) == (prompts.text("associations", "system"), prompts.text("associations", "prompt"))
+        box = app.query_one("#prompt-box-system")
+        assert str(box.border_title) == "агент-ассоциаций · системный промпт" and str(box.border_subtitle) == "без подстановок"
+        assert "{summary} {messages} {new}" in str(app.query_one("#prompt-box-prompt").border_subtitle)
+        assert not app._drafts  # открытие промптов правкой не считается
+
+        # потерянная подстановка: не сохраняется ни одно поле, причина видна под редактором
+        system.load_text(system.text + "\nвосьми хватит")
+        template.load_text(template.text.replace("{new}", "") + "\nДоп. строка")
+        await pilot.pause()
+        assert set(app._drafts) == {("associations", "system"), ("associations", "prompt")}
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert "восьми" not in prompts.text("associations", "system")
+        assert "Доп. строка" not in prompts.text("associations", "prompt")
+        assert "промпт: потеряна подстановка: {new}" in str(app.query_one("#prompt-status", Static).render())
+
+        # правки переживают уход к другому агенту и обратно
+        await pilot.press("down")
+        await pilot.pause()
+        assert system.text == prompts.text("chronicler", "system")
+        await pilot.press("up")
+        await pilot.pause()
+        assert "восьми" in system.text and template.text.endswith("Доп. строка")
+
+        # «Отменить правки» возвращает тексты из файлов
+        app.revert_prompt()
+        await pilot.pause()
+        assert system.text == prompts.text("associations", "system") and not app._drafts
+
+        # корректная правка сохраняется в файлы и действует сразу
+        system.load_text(system.text + "\nОтвечай быстро.")
+        template.load_text(template.text + "\nДоп. строка")
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert not app._drafts
+        assert prompts.text("associations", "system").endswith("Отвечай быстро.")
+        assert prompts.text("associations", "prompt").endswith("Доп. строка")
 
 
 async def test_admin_tab_admin_id_and_names(tmp_path):

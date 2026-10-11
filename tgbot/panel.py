@@ -26,10 +26,11 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.coordinate import Coordinate
-from textual.widgets import Button, DataTable, Input, Label, Select, Static, TabbedContent, TabPane
+from textual.widgets import Button, DataTable, Input, Label, Select, Static, TabbedContent, TabPane, TextArea
 
 from tgbot import events
 from tgbot.agents.common import day_month, local
+from tgbot import prompts
 from tgbot.config import AGENTS, EFFORTS, MODELS_ENV, TELEGRAM_ENV, Settings, write_env
 from tgbot.journal import STEP_NAMES, ActionView, AgentRun, CallView, CycleFeed, CycleView
 from tgbot.memory.short_term import plural
@@ -185,6 +186,16 @@ def _verdict(text: str, color: str) -> _Verdict:
 def render_cycle(c: CycleView) -> RenderableType:
     parts: list[RenderableType] = []
 
+    if c.vision:
+        parts.append(_agent_header("Зрение", c.vision))
+        for a in c.seen:
+            who = a.target.author if a.target else "?"
+            if a.kind == "error":
+                parts.append(_box(f"фото · {who} · не описано", Text(a.text, style=ERR), ERR, ERR))
+            else:
+                parts.append(_box(f"фото · {who}", Text(a.text, style=FG)))
+        parts.append(Text(""))
+
     if c.memory:
         parts.append(_agent_header("Агент памяти о чате", c.memory))
         if c.memory.error:
@@ -220,7 +231,7 @@ def render_cycle(c: CycleView) -> RenderableType:
         parts.append(Text(""))
         parts.append(_agent_header("Агент-ассоциаций", c.associations))
         if c.associations.error:
-            parts.append(_box("ошибка", Text(f"{c.associations.error}\nпоиск шёл по тексту разговора", style=ERR), ERR, ERR))
+            parts.append(_box("ошибка", Text(f"{c.associations.error}\nпоиск шёл только по авторам", style=ERR), ERR, ERR))
         if not c.associations.running:
             nq, nf = len(c.tree), sum(len(f) for _, f in c.tree)
             parts.append(_box(f"запросы → найдено · {nq} {plural(nq, 'запрос', 'запроса', 'запросов')}, "
@@ -399,6 +410,20 @@ class PanelApp(App):
     #mem-searchbar {{ height: 1; margin: 0 0 1 0; }}
     #mem-search {{ width: 1fr; margin-right: 1; }}
     #facts {{ height: 1fr; }}
+    #prompt-body {{ height: 1fr; }}
+    #prompt-list {{ width: 27; overflow-x: hidden; border: round {LINE}; border-title-color: {HEAD};
+                    border-subtitle-color: {DIM}; }}
+    #prompt-right {{ width: 1fr; }}
+    .prompt-box {{ border: round {LINE}; border-title-color: {HEAD}; border-subtitle-color: {DIM}; padding: 0 1; }}
+    #prompt-box-system {{ height: 2fr; }}
+    #prompt-box-prompt {{ height: 1fr; }}
+    .prompt-text {{ height: 1fr; border: none; padding: 0; background: #11171b; scrollbar-size-vertical: 1; }}
+    .prompt-text:focus {{ border: none; }}
+    .prompt-text .text-area--cursor-line {{ background: #161d21; }}
+    #prompt-actions {{ height: 1; padding: 0 2; }}
+    #prompt-actions Button {{ margin-right: 2; }}
+    #prompt-status {{ width: 1fr; color: {DIM}; }}
+    #prompt-list:focus, #prompt-list:focus-within, .prompt-box:focus-within {{ border: round {LINE}; }}
     .agent-row {{ height: 1; margin-bottom: 1; }}
     .agent-name {{ width: 24; color: {HEAD}; }}
     .agent-row Select {{ width: 28; height: 1; margin-right: 2; }}
@@ -434,6 +459,8 @@ class PanelApp(App):
         Binding("2", "tab('models')", "модели", show=False),
         Binding("3", "tab('admin')", "админ", show=False),
         Binding("4", "tab('memory')", "память", show=False),
+        Binding("5", "tab('prompts')", "промпты", show=False),
+        Binding("ctrl+s", "save_prompt", "сохранить промпт", show=False, priority=True),
     ]
 
     def __init__(
@@ -465,6 +492,8 @@ class PanelApp(App):
         self._unsubscribe: Callable[[], None] | None = None
         self._selected: CycleView | None = None
         self._follow = True  # курсор держится на самом свежем, пока его не увели руками
+        self._agent: str | None = None  # чьи промпты открыты во вкладке «Промпты»
+        self._drafts: dict[tuple[str, str], str] = {}  # несохранённые правки: (агент, вид) → текст
         self._blink = False
 
     def compose(self) -> ComposeResult:
@@ -499,6 +528,21 @@ class PanelApp(App):
                         facts.add_column("факт", width=80)
                         facts.add_column("обновлён", width=13)
                         yield facts
+            with TabPane("Промпты", id="prompts"):
+                with Horizontal(id="prompt-body"):
+                    plist = DataTable(id="prompt-list", cursor_type="row", show_header=False)
+                    plist.border_title = "Агенты"
+                    plist.border_subtitle = f"[{RUN}]●[/] не сохранён"
+                    yield plist
+                    with Vertical(id="prompt-right"):
+                        for kind in prompts.KINDS:  # два поля друг над другом: системный промпт и промпт
+                            with Vertical(id=f"prompt-box-{kind}", classes="prompt-box"):
+                                yield TextArea(id=f"prompt-{kind}", classes="prompt-text", soft_wrap=True,
+                                               show_line_numbers=False)
+                        with Horizontal(id="prompt-actions"):
+                            yield Button("Сохранить", id="prompt-save", variant="primary")
+                            yield Button("Отменить правки", id="prompt-revert")
+                            yield Static(id="prompt-status")
 
     # вкладка «Модели»: модель и effort каждого агента
 
@@ -640,7 +684,8 @@ class PanelApp(App):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         actions = {"save": self.save_settings,
-                   "set-name": self.set_name, "mem-find": self.refresh_memory}
+                   "set-name": self.set_name, "mem-find": self.refresh_memory,
+                   "prompt-save": self.action_save_prompt, "prompt-revert": self.revert_prompt}
         if event.button.id in actions:
             actions[event.button.id]()
 
@@ -673,7 +718,8 @@ class PanelApp(App):
         tabs = self.query_one(TabbedContent)
         tabs.active = tab
         # курсор — в таблицы, не в поля ввода: иначе следующая цифра вкладки напечатается в поле
-        target = {"log": "#left", "models": "#models-box Select", "admin": "#admin-kv", "memory": "#facts"}[tab]
+        target = {"log": "#left", "models": "#models-box Select", "admin": "#admin-kv", "memory": "#facts",
+                  "prompts": "#prompt-list"}[tab]
         widgets = self.query(target)
         (widgets.first() if widgets else tabs.query_one(f"#{tab}")).focus()
 
@@ -685,6 +731,7 @@ class PanelApp(App):
         self.refresh_info()
         self.refresh_names()
         self.refresh_list()
+        self.refresh_prompts()
         table.focus()
         self.set_interval(0.6, self._tick)
         if self._bot is not None:
@@ -703,6 +750,104 @@ class PanelApp(App):
             self.notify(f"{type(e).__name__}: {e}", title="Бот остановился", severity="error", timeout=600)
 
     # события живого бота
+    # вкладка «Промпты»: системный промпт и промпт каждого агента; правка пишется в файл
+    # и действует со следующего цикла
+
+    def _editor(self, kind: str) -> TextArea:
+        return self.query_one(f"#prompt-{kind}", TextArea)
+
+    def refresh_prompts(self) -> None:
+        """Список агентов; точка у тех, где есть несохранённая правка. Строки создаются один раз, дальше
+        меняется только отметка: пересборка таблицы двигала бы курсор и переоткрывала промпты."""
+        table = self.query_one("#prompt-list", DataTable)
+        if not table.row_count:
+            table.add_column("", width=1, key="mark")
+            table.add_column("агент", width=20, key="agent")
+            for agent in prompts.AGENTS:
+                table.add_row(Text(" "), Text(STEP_NAMES[agent], style=FG), key=agent)
+        for agent in prompts.AGENTS:
+            dirty = any(a == agent for a, _ in self._drafts)
+            table.update_cell(agent, "mark", Text("●", style=RUN) if dirty else Text(" "))
+
+    def _keep_drafts(self) -> None:
+        """Запоминает тексты из редакторов как несохранённые правки, если они отличаются от файлов."""
+        if self._agent is None:
+            return
+        for kind in prompts.KINDS:
+            text = self._editor(kind).text
+            if text.strip("\n") == prompts.text(self._agent, kind):
+                self._drafts.pop((self._agent, kind), None)
+            else:
+                self._drafts[self._agent, kind] = text
+
+    def open_prompts(self, agent: str) -> None:
+        """Открывает промпты агента: несохранённую правку, если она есть, иначе текст из файла."""
+        if agent == self._agent:
+            return
+        self._keep_drafts()
+        self._agent = None  # пока тексты подменяются, их изменение не считается правкой
+        for kind in prompts.KINDS:
+            self._editor(kind).load_text(self._drafts.get((agent, kind), prompts.text(agent, kind)))
+        self._agent = agent
+        self._prompt_frames()
+        self.refresh_prompts()
+
+    def _prompt_frames(self, error: str = "") -> None:
+        """Заголовки двух полей с подстановками и строка состояния под ними."""
+        for kind, label in prompts.KINDS.items():
+            box = self.query_one(f"#prompt-box-{kind}", Vertical)
+            box.border_title = f"{STEP_NAMES[self._agent]} · {label}"
+            fields = prompts.FIELDS[self._agent, kind]
+            box.border_subtitle = ("подстановки: " + " ".join("{" + f + "}" for f in fields)) if fields else "без подстановок"
+        changed = any(a == self._agent for a, _ in self._drafts)
+        status = Text(error, style=ERR) if error else Text("изменён, не сохранён · Ctrl+S" if changed else "", style=RUN)
+        self.query_one("#prompt-status", Static).update(status)
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if "prompt-text" in event.text_area.classes and self._agent is not None:
+            had = set(self._drafts)
+            self._keep_drafts()
+            self._prompt_frames()
+            if set(self._drafts) != had:
+                self.refresh_prompts()
+
+    def action_save_prompt(self) -> None:
+        """Сохраняет оба промпта открытого агента в файлы. Если хоть один не проходит проверку
+        (потеряна или лишняя подстановка), не сохраняется ни один."""
+        if self._agent is None or self.query_one(TabbedContent).active != "prompts":
+            return
+        agent = self._agent
+        texts = {kind: self._editor(kind).text for kind in prompts.KINDS}
+        for kind, label in prompts.KINDS.items():
+            if error := prompts.check(agent, kind, texts[kind]):
+                self._prompt_frames(error=f"не сохранён · {label}: {error}")
+                self.notify(f"{label}: {error}", title="Промпты не сохранены", severity="error")
+                return
+        try:
+            for kind in prompts.KINDS:
+                prompts.save(agent, kind, texts[kind])
+        except OSError as e:
+            self._prompt_frames(error=f"не сохранён: {e}")
+            self.notify(str(e), title="Промпты не сохранены", severity="error")
+            return
+        for kind in prompts.KINDS:
+            self._drafts.pop((agent, kind), None)
+        self._prompt_frames()
+        self.refresh_prompts()
+        self.notify("действует со следующего цикла", title=f"Сохранено: {STEP_NAMES[agent]}")
+
+    def revert_prompt(self) -> None:
+        """Отбрасывает несохранённые правки открытого агента: в полях снова тексты из файлов."""
+        if self._agent is None:
+            return
+        agent, self._agent = self._agent, None
+        for kind in prompts.KINDS:
+            self._drafts.pop((agent, kind), None)
+            self._editor(kind).load_text(prompts.text(agent, kind))
+        self._agent = agent
+        self._prompt_frames()
+        self.refresh_prompts()
+
     # вкладка «Память»: факты, поиск, память о чате
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
@@ -812,7 +957,7 @@ class PanelApp(App):
             return
         if not c.messages and c.message_ids:
             c.messages = [m for i in c.message_ids if (m := self.store.get_message(i))]
-        for a in c.actions:
+        for a in c.actions + c.seen:
             if a.target is None and a.target_id:
                 a.target = self.store.get_message(a.target_id)
 
@@ -848,6 +993,9 @@ class PanelApp(App):
             table.add_row(Text("админ", style=DIM), Text(str(admin) if admin else "никто", style=FG), key="admin")
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table.id == "prompt-list":
+            self.open_prompts(prompts.AGENTS[event.cursor_row])
+            return
         ordered = self._ordered()
         if not 0 <= event.cursor_row < len(ordered):
             return
@@ -863,6 +1011,8 @@ class PanelApp(App):
             self.action_calls()
         elif event.data_table.id == "admin-kv":
             self.edit_admin_row(event.row_key.value)
+        elif event.data_table.id == "prompt-list":  # Enter в списке агентов — курсор в системный промпт
+            self.query_one("#prompt-system", TextArea).focus()
 
     def action_calls(self) -> None:
         c = self.selected()

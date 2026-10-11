@@ -5,7 +5,10 @@ from datetime import UTC, datetime
 import pytest
 
 from tests.fakes import FakeLLM
-from tgbot.agents.chronicler import SCHEMA, SYSTEM, build_prompt, run_chronicler
+from tgbot import prompts
+from tgbot.agents.chronicler import SCHEMA, build_prompt, run_chronicler
+
+SYSTEM = prompts.text("chronicler", "system")
 from tgbot.models import Fact, Message, StepFailed
 
 T = datetime(2026, 10, 9, 16, 10, tzinfo=UTC)
@@ -37,23 +40,28 @@ async def run(changes, facts=FACTS):
 
 
 def test_build_prompt():
-    assert build_prompt(FACTS, MSGS, NEW, now=NOW).splitlines() == [
+    assert build_prompt(FACTS, MSGS, NEW, now=NOW, summary="9 окт 15:00 — Спорили про пары.").splitlines() == [
         "Сейчас: пт, 9 окт 16:20",
         "",
         "Найденные факты:",
         "1. Ефим Котов учится в НГУ",
         "2. Игнат учится в НГУ",
         "",
-        "Текущий разговор (формат «что ответил → кому ответил»):",
+        "Память о чате:",
+        "9 окт 15:00 — Спорили про пары.",
+        "",
+        "Текущий разговор (строка с «|» над сообщением — то, на что оно отвечает):",
         "16:10 Глеб: кто завтра на пары?",
         "16:10 Бот: а пончик это кто?",
         "",
         "Необработанные сообщения:",
         "16:10 Глеб: пончик опять не пришёл",
-        "16:10 Глеб: Ефим Котов) → Бот: а пончик это кто?",
+        "| Бот: а пончик это кто?",
+        "16:10 Глеб: Ефим Котов)",
         "16:10 Игнат: кстати я с понедельника перевожусь в ТГУ",
     ]
-    assert "Найденные факты:\n(нет)\n" in build_prompt([], MSGS, NEW, now=NOW)
+    empty = build_prompt([], MSGS, NEW, now=NOW)
+    assert "Найденные факты:\n(нет)\n" in empty and "Память о чате:\n(пусто)\n" in empty
 
 
 async def test_changes_map_numbers_to_facts():
@@ -76,7 +84,7 @@ async def test_changes_map_numbers_to_facts():
 def test_prompt_without_new_messages_is_normalization():
     # нормализация старых фактов: сообщений нет, летописец только приводит факты к правилам
     prompt = build_prompt(FACTS, [], set(), now=NOW)
-    assert prompt.endswith("Текущий разговор (формат «что ответил → кому ответил»):\n(сообщений нет)\n\n"
+    assert prompt.endswith("Текущий разговор (строка с «|» над сообщением — то, на что оно отвечает):\n(сообщений нет)\n\n"
                            "Необработанные сообщения:\n(сообщений нет)")
     assert "Если необработанных сообщений нет, только приведи найденные факты к этим правилам" in SYSTEM
 

@@ -13,11 +13,12 @@ from .agents.filter import run_filter
 from .agents.chat_memory import run_chat_memory
 from .agents.associations import run_associations
 from .agents.responder import run_responder
+from .agents.vision import described, run_vision
 from .config import Settings
 from .cyclelog import CycleLog, msg_ref, quote
 from .events import (
     BotAction, ChatMessage, ContextReady, CycleFinished, CycleStarted, FactChanged, FactsFound, FilterDecided,
-    MemoryShifted, StepDone, StepStarted, emit,
+    MemoryShifted, PhotoSeen, StepDone, StepStarted, emit,
 )
 from .llm import LLM
 from .memory.world import WorldMemory
@@ -36,6 +37,9 @@ class ChatPort(Protocol):
     async def react(self, msg_id: str, emoji: str) -> None: ...
     async def typing(self) -> None:
         """Статус «печатает…» в чате (гаснет сам через несколько секунд)."""
+
+    async def photo(self, file_id: str) -> bytes:
+        """Файл фото из чата (для шага «зрение»)."""
 
 
 TYPING_EVERY_S = 4.0  # Telegram держит «печатает…» около 5 с: обновляем чуть чаще
@@ -71,6 +75,8 @@ class Orchestrator:
         self._pending: Trigger | None = None
         self._task: asyncio.Task | None = None
         self._typing: asyncio.Task | None = None  # «печатает…», пока ответчик думает
+        self._memory: asyncio.Task | None = None  # агент памяти о чате: работает в фоне, не больше одного
+        self._cycles: set[asyncio.Task] = set()  # циклы, которые ещё не закрыты (ждут агента памяти о чате)
 
     # ── вход от триггеров ──
 
@@ -94,41 +100,150 @@ class Orchestrator:
         )
 
     async def wait_idle(self) -> None:
-        while self._task is not None and not self._task.done():
-            await self._task
+        """Ждёт, пока закончатся все циклы, вместе с агентом памяти о чате в фоне."""
+        while tasks := [t for t in (self._task, *self._cycles) if t is not None and not t.done()]:
+            await asyncio.wait(tasks)
 
     async def _loop(self, trigger: Trigger) -> None:
+        """Циклы по одному. Следующий начинается, когда пайплайн прошлого закончил: агента памяти о чате
+        не ждём, прошлый цикл закроется сам, когда тот допишет память."""
         try:
             while True:
-                try:
-                    await self.run_cycle(trigger)
-                except Exception:
-                    log.exception("цикл упал целиком")
-                    self._stop_typing()
+                released = asyncio.Event()
+                cycle = asyncio.get_running_loop().create_task(self._guarded(trigger, released))
+                self._cycles.add(cycle)
+                cycle.add_done_callback(self._cycles.discard)
+                await released.wait()
                 if self._pending is None:
                     break
                 trigger, self._pending = self._pending, None
         finally:
             self._running = False
 
+    async def _guarded(self, trigger: Trigger, released: asyncio.Event) -> None:
+        try:
+            await self.run_cycle(trigger, released)
+        except Exception:
+            log.exception("цикл упал целиком")
+        finally:
+            released.set()
+
     # ── цикл ──
 
-    async def run_cycle(self, trigger: Trigger) -> str:
+    async def run_cycle(self, trigger: Trigger, released: asyncio.Event | None = None) -> str:
+        """Один цикл. released взводится, когда пайплайн закончил и можно начинать следующий цикл; агент
+        памяти о чате к этому моменту может ещё работать, цикл закрывается (логи, «итого») вместе с ним."""
         n = int(self.store.get_state("cycle_n", 0)) + 1
         self.store.set_state("cycle_n", n)
         clog = CycleLog(n, trigger, self.logs_dir, logging.getLogger("tgbot.cycles"))
         emit(CycleStarted(n, trigger))
         tools = _Actions(self, n)
+        new_ids = self._new_ids()
 
-        def finish(compact: bool = False) -> str:
+        # Зрение: фото из новых сообщений описываются словами до всех остальных шагов
+        saw = await self._see(n, clog)
+
+        # 3. Что видят агенты этого цикла: разговор и память о чате как есть, до сокращения. Снимок берётся
+        # до запуска агента памяти о чате, поэтому его результат на этот цикл не влияет
+        messages, summary = self.stm.current_messages(), self.stm.summary
+        # Агент памяти о чате: только когда сработал порог (много сообщений или много токенов). Работает
+        # в фоне, пайплайн его не ждёт. Пока прошлый запуск не закончил, новый не начинается
+        busy = self._memory is not None and not self._memory.done()
+        reason = None if busy else self.stm.memory_reason()
+        memory: asyncio.Task | None = None
+        if reason:
+            memory = self._memory = asyncio.get_running_loop().create_task(
+                self._shorten(n, clog, reason, messages, summary, trigger.chain_start_id)
+            )
+            await asyncio.sleep(0)  # запрос агента памяти о чате уходит первым
+        emit(ContextReady(n, messages, new_ids, summary))
+
+        try:
+            compact = await self._pipeline(n, clog, tools, messages, summary, new_ids)
+        finally:
             self._stop_typing()
-            block = clog.finish(compact=compact)
-            calls = clog.all_calls
-            emit(CycleFinished(
-                n, clog.elapsed, sum(c.tokens for c in calls), sum(c.cost_usd or 0 for c in calls),
-                answered=tools.chat_actions > 0, calls=calls,
-            ))
-            return block
+            clog.freeze()  # время цикла — время пайплайна, без ожидания агента памяти о чате
+            if released is not None:
+                released.set()
+        if memory is not None:
+            await memory
+        block = clog.finish(compact=compact and memory is None and not saw)
+        calls = clog.all_calls
+        emit(CycleFinished(
+            n, clog.elapsed, sum(c.tokens for c in calls), sum(c.cost_usd or 0 for c in calls),
+            answered=tools.chat_actions > 0, calls=calls,
+        ))
+        return block
+
+    async def _see(self, n: int, clog: CycleLog) -> bool:
+        """Зрение: каждое ещё не описанное фото в текущем разговоре описывается один раз — по картинке,
+        памяти о чате и разговору на этот момент. Описание встаёт в текст сообщения на место «[фото]»,
+        и дальше все агенты видят обычный текст. Кеша по картинке нет: то же фото в новом сообщении
+        описывается заново. Не вышло (не скачалось, модель не ответила) — сообщение остаётся с «[фото]».
+        Возвращает, было ли что описывать."""
+        messages = self.stm.current_messages()
+        photos = [m for m in messages if m.photo and not m.is_bot]
+        if not photos:
+            return False
+        summary = self.stm.summary
+        emit(StepStarted(n, "vision", self.s.vision_model))
+
+        async def one(m: Message) -> tuple[str | None, list, str | None]:
+            try:
+                image = await self.chat.photo(m.photo)
+            except Exception as e:
+                return None, [], f"фото не скачалось: {type(e).__name__}: {e}"
+            try:
+                text, call = await run_vision(self.llm, self.s.vision_model, image, m, summary, messages)
+            except StepFailed as e:
+                return None, e.calls, e.reason
+            return (text, [call], None) if text else (None, [call], "модель вернула пустое описание")
+
+        results = await asyncio.gather(*(one(m) for m in photos))
+        calls, errors, lines = [], [], []
+        for m, (text, made, error) in zip(photos, results):
+            calls += made
+            self.store.photo_seen(m.id, described(m.text, text) if text else None)
+            if text:
+                lines.append(f"{m.author} {quote(text)}")
+            else:
+                errors.append(error)
+                lines.append(f"ОШИБКА · {m.author}: {error} · осталось «[фото]»")
+            emit(PhotoSeen(n, m, text, error))
+        clog.calls(*calls)
+        emit(StepDone(n, "vision", calls, "; ".join(errors) or None))
+        clog.step("зрение", *lines)
+        return True
+
+    async def _shorten(
+        self, n: int, clog: CycleLog, reason: str, before: list[Message], summary: str, chain_start_id: str | None
+    ) -> None:
+        """Агент памяти о чате: срезает старое из разговора и переписывает память о чате. Результат
+        увидят следующие циклы. Строка в читаемом логе встаёт первой, когда бы агент ни закончил."""
+        emit(StepStarted(n, "chat_memory", self.s.chat_memory_model))
+        try:
+            mem, call = await run_chat_memory(
+                self.llm, self.s.chat_memory_model, summary, before,
+                self.s.memory_keep_messages, self.s.memory_max_words,
+            )
+        except StepFailed as e:
+            clog.calls(*e.calls)
+            emit(StepDone(n, "chat_memory", list(e.calls), e.reason))
+            clog.error("агент памяти о чате", e.reason + " · разговор не сокращён", top=True)
+            return
+        clog.calls(call)
+        emit(StepDone(n, "chat_memory", [call]))
+        desc = self.stm.apply(mem, chain_start_id)
+        ids = [m.id for m in before]
+        cut = ids.index(self.stm.pinned_id) if self.stm.pinned_id in ids else 0
+        clog.step("агент памяти о чате", desc, f"повод: {reason}", top=True)
+        emit(MemoryShifted(n, reason, desc, cut=cut, left=len(before) - cut, words=len(self.stm.summary.split())))
+
+    async def _pipeline(
+        self, n: int, clog: CycleLog, tools: _Actions, messages: list[Message], summary: str, new_ids: set[str]
+    ) -> bool:
+        """Фильтр → ассоциации → поиск → ответчик и летописец. Возвращает True, если фильтр выбрал skip
+        (такой цикл в читаемом логе занимает две строки)."""
 
         def started(step: str, model: str) -> None:
             emit(StepStarted(n, step, model))
@@ -136,30 +251,6 @@ class Orchestrator:
         def done(step: str, calls: list, error: str | None = None) -> None:
             clog.calls(*calls)
             emit(StepDone(n, step, list(calls), error))
-
-        new_ids = self._new_ids()
-
-        # 3. Агент памяти о чате: только когда сработал порог (много сообщений или много токенов)
-        reason = self.stm.memory_reason()
-        if reason:
-            started("chat_memory", self.s.chat_memory_model)
-            try:
-                before = self.stm.current_messages()
-                mem, call = await run_chat_memory(
-                    self.llm, self.s.chat_memory_model, self.stm.summary, before,
-                    self.s.memory_keep_messages, self.s.memory_max_words,
-                )
-                done("chat_memory", [call])
-                desc = self.stm.apply(mem, trigger.chain_start_id)
-                clog.step("агент памяти о чате", desc, f"повод: {reason}")
-                left = len(self.stm.current_messages())
-                emit(MemoryShifted(n, reason, desc, cut=len(before) - left, left=left,
-                                   words=len(self.stm.summary.split())))
-            except StepFailed as e:
-                done("chat_memory", e.calls, e.reason)
-                clog.error("агент памяти о чате", e.reason + " · разговор не сокращён")
-        messages = self.stm.current_messages()
-        emit(ContextReady(n, messages, new_ids, self.stm.summary))
 
         # 4. Фильтр: запускать ли цикл целиком (есть что ответить или что запомнить) или ждать новых сообщений
         started("filter", self.s.filter_model)
@@ -169,14 +260,14 @@ class Orchestrator:
         except StepFailed as e:
             done("filter", e.calls, e.reason)
             clog.error("фильтр", e.reason + " · молчим")
-            return finish()
+            return False
         passed = flt.decision == "pass"
         clog.step("фильтр", "дальше" if passed else "молчим")
         emit(FilterDecided(n, passed))
 
-        # 5. skip: без агента памяти о чате цикл занимает две строки, заголовок и фильтр
+        # 5. skip: цикл окончен
         if not passed:
-            return finish(compact=not reason)
+            return True
         self._start_typing()  # фильтр одобрил: в чате видно, что бот пишет, пока работают агенты
 
         # 6. Агент-ассоциаций: что искать в памяти о мире
@@ -184,21 +275,18 @@ class Orchestrator:
         started("associations", self.s.associations_model)
         try:
             queries, call = await run_associations(
-                self.llm, self.s.associations_model, messages, new_ids, self.s.queries_max
+                self.llm, self.s.associations_model, messages, new_ids, summary
             )
             done("associations", [call])
             clog.step("запросы", self._queries_line(queries))
         except StepFailed as e:
             done("associations", e.calls, e.reason)
-            clog.error("запросы", e.reason + " · ищем по тексту разговора")
-        per_query = self.s.search_per_query_k
-        if not queries:  # запасной вариант: один запрос по тексту разговора, ему весь лимит фактов
-            queries, per_query = ["\n".join(m.text for m in messages)], self.s.search_k
+            clog.error("запросы", e.reason + " · ищем только по авторам")
 
         # 7. Поиск: по каждому запросу отдельно, без повторов. Первыми — авторы новых сообщений: кто пишет,
         # должно быть известно ответчику и летописцу, даже если сообщение не о нём самом
         authors = self._authors(messages, new_ids)
-        plan = [(a, self.s.search_per_query_k) for a in authors] + [(q, per_query) for q in queries if q not in authors]
+        plan = [(a, self.s.search_per_query_k) for a in authors] + [(q, self.s.search_per_query_k) for q in queries if q not in authors]
         facts, tree = await asyncio.to_thread(self._search, plan)
         tree = [(f"автор: {q}" if i < len(authors) else q, fs) for i, (q, fs) in enumerate(tree)]  # для панели
         clog.step("поиск", self._facts_line(facts))
@@ -213,7 +301,7 @@ class Orchestrator:
             started("responder", self.s.responder_model)
             try:
                 run = await run_responder(
-                    self.llm, self.s.responder_model, self.stm.summary, facts, messages, new_ids, tools
+                    self.llm, self.s.responder_model, summary, facts, messages, new_ids, tools
                 )
             except StepFailed as e:
                 done("responder", e.calls, e.reason)
@@ -227,7 +315,7 @@ class Orchestrator:
             """Летописец: что записать в память о мире, по найденным фактам. Возвращает строки читаемого лога."""
             started("chronicler", self.s.chronicler_model)
             try:
-                result = await run_chronicler(self.llm, self.s.chronicler_model, facts, messages, new_ids)
+                result = await run_chronicler(self.llm, self.s.chronicler_model, facts, messages, new_ids, summary)
             except StepFailed as e:
                 done("chronicler", e.calls, e.reason)
                 return [f"ОШИБКА · {e.reason} · память не изменена"]
@@ -244,7 +332,7 @@ class Orchestrator:
             tools.write(clog, failed=out["responder"])
         if "chronicler" in out:
             clog.step("летописец", *out["chronicler"])
-        return finish()
+        return False
 
     def _start_typing(self) -> None:
         self._stop_typing()

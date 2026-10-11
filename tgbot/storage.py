@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS messages (
     ts TEXT NOT NULL,
     reply_to TEXT,
     is_bot INTEGER NOT NULL DEFAULT 0,
-    author_tag TEXT
+    author_tag TEXT,
+    photo TEXT,
+    forwarded_from TEXT
 );
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
@@ -38,7 +40,7 @@ CREATE TABLE IF NOT EXISTS facts (
 );
 """
 
-_MSG_COLS = "id, author, text, ts, reply_to, is_bot, author_tag"
+_MSG_COLS = "id, author, text, ts, reply_to, is_bot, author_tag, photo, forwarded_from"
 
 
 def _now() -> datetime:
@@ -55,9 +57,9 @@ def _iso(d: datetime) -> str:
 
 
 def _msg(row: tuple) -> Message:
-    id_, author, text, ts, reply_to, is_bot, author_tag = row
+    id_, author, text, ts, reply_to, is_bot, author_tag, photo, forwarded_from = row
     return Message(id=id_, author=author, text=text, ts=_dt(ts), reply_to=reply_to, is_bot=bool(is_bot),
-                   author_tag=author_tag)
+                   author_tag=author_tag, photo=photo, forwarded_from=forwarded_from)
 
 
 def _fact_num(id: str) -> int | None:
@@ -78,10 +80,15 @@ class Store:
         self.db.commit()
 
     def _migrate(self) -> None:
-        """Старые базы: колонка author_tag в журнале; имена из первой версии /name (таблица people по id)."""
+        """Старые базы: колонки author_tag, photo и forwarded_from в журнале; имена из первой версии /name
+        (таблица people по id)."""
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(messages)")}
         if "author_tag" not in cols:
             self.db.execute("ALTER TABLE messages ADD COLUMN author_tag TEXT")
+        if "photo" not in cols:
+            self.db.execute("ALTER TABLE messages ADD COLUMN photo TEXT")
+        if "forwarded_from" not in cols:
+            self.db.execute("ALTER TABLE messages ADD COLUMN forwarded_from TEXT")
         tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if "people" in tables:
             if "author_id" in cols:
@@ -104,9 +111,18 @@ class Store:
     def add_message(self, m: Message) -> None:
         """Добавляет сообщение; повтор с тем же id игнорируется."""
         self.db.execute(
-            f"INSERT OR IGNORE INTO messages ({_MSG_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (m.id, m.author, m.text, _iso(m.ts), m.reply_to, int(m.is_bot), m.author_tag),
+            f"INSERT OR IGNORE INTO messages ({_MSG_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (m.id, m.author, m.text, _iso(m.ts), m.reply_to, int(m.is_bot), m.author_tag, m.photo, m.forwarded_from),
         )
+        self.db.commit()
+
+    def photo_seen(self, id: str, text: str | None = None) -> None:
+        """Шаг «зрение» разобрался с фото: новый текст сообщения (с описанием), фото больше не ждёт.
+        text=None — описать не вышло, текст остаётся прежним."""
+        if text is None:
+            self.db.execute("UPDATE messages SET photo = NULL WHERE id = ?", (id,))
+        else:
+            self.db.execute("UPDATE messages SET text = ?, photo = NULL WHERE id = ?", (text, id))
         self.db.commit()
 
     def get_message(self, id: str) -> Message | None:

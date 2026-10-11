@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from tests.fakes import FakeLLM
+from tgbot import prompts
 from tgbot.agents.common import (
     day_month,
     format_messages_by_day,
@@ -15,7 +16,6 @@ from tgbot.agents.common import (
 )
 from tgbot.agents.filter import SCHEMA as FILTER_SCHEMA
 from tgbot.agents.filter import run_filter
-from tgbot.agents.associations import SYSTEM as QUERIES_SYSTEM
 from tgbot.agents.associations import run_associations
 from tgbot.models import Message, StepFailed
 
@@ -63,34 +63,47 @@ def test_timezone_reset_after_fixture():
 
 
 def test_format_plain():
-    lines = format_messages_plain(MSGS).splitlines()
-    assert lines[0] == "18:40 Тимур: кто сегодня играет?"
-    assert lines[1] == "18:41 Вова: Спартак с ЦСКА → Тимур: кто сегодня играет?"
-    assert lines[2] == "18:42 Бот: будет жарко"  # бот всегда «Бот», а не своё имя
-    assert lines[3] == "18:42 Вова: бот, кто выиграет? → Бот: будет жарко"
+    assert format_messages_plain(MSGS).splitlines() == [
+        "18:40 Тимур: кто сегодня играет?",
+        "| Тимур: кто сегодня играет?",  # над ответом — исходное сообщение, как в Discord
+        "18:41 Вова: Спартак с ЦСКА",
+        "18:42 Бот: будет жарко",  # бот всегда «Бот», а не своё имя
+        "| Бот: будет жарко",
+        "18:42 Вова: бот, кто выиграет?",
+    ]
     assert "[" not in format_messages_plain(MSGS)  # без id
     assert format_messages_plain([]) == "(сообщений нет)"
 
 
 def test_format_plain_reply_targets():
     lone = msg("200", "Лёша", "ага", reply_to="1")
-    assert format_messages_plain([lone]) == "18:00 Лёша: ага → раннее сообщение"
-    long = msg("201", "Лёша", "помните как в прошлом году мы забыли уголь")
+    assert format_messages_plain([lone]) == "| раннее сообщение\n18:00 Лёша: ага"
+    long = msg("201", "Лёша", "помните как в прошлом году мы забыли уголь и жарили шашлык на дровах из забора")
     reply = msg("202", "Вова", "ещё бы", reply_to="201")
-    # исходное обрезается по словам до ~30 символов
-    assert format_messages_plain([long, reply]).endswith("→ Лёша: помните как в прошлом году мы...")
+    # исходное обрезается по словам до ~60 символов
+    quote = "| Лёша: помните как в прошлом году мы забыли уголь и жарили шашлык..."
+    assert format_messages_plain([long, reply]).splitlines()[1:] == [quote, "18:00 Вова: ещё бы"]
     # исходное есть только в контексте
-    assert format_messages_plain([reply], context=[long]) == "18:00 Вова: ещё бы → Лёша: помните как в прошлом году мы..."
+    assert format_messages_plain([reply], context=[long]) == quote + "\n18:00 Вова: ещё бы"
     # короткое исходное не обрезается, перенос строки в исходном → пробел, в тексте → ⏎
     two = msg("203", "Тимур", "да\nнет")
     re2 = msg("204", "Вова", "так\nда или нет", reply_to="203")
-    assert format_messages_plain([re2], context=[two]) == "18:00 Вова: так ⏎ да или нет → Тимур: да нет"
+    assert format_messages_plain([re2], context=[two]) == "| Тимур: да нет\n18:00 Вова: так ⏎ да или нет"
+
+
+def test_format_forwarded_shows_origin():
+    fwd = Message("300", "Вова", "смотрите", datetime(2026, 10, 8, 18, 0, tzinfo=UTC), forwarded_from="Игнат")
+    assert format_messages_plain([fwd]) == "18:00 Вова (переслано от Игнат): смотрите"
+    assert format_messages_by_day([fwd]).splitlines()[1] == "[300] 18:00 Вова (переслано от Игнат): смотрите"
+    reply = msg("301", "Тимур", "ого", reply_to="300")
+    assert format_messages_plain([reply], context=[fwd]).splitlines()[0] == "| Вова: смотрите"  # в цитате — кто переслал
 
 
 def test_format_plain_long_word_cut():
     word = msg("1", "Лёша", "а" * 50)
     reply = msg("2", "Вова", "что", reply_to="1")
-    assert format_messages_plain([reply], context=[word]).endswith("→ Лёша: " + "а" * 30 + "...")
+    word = msg("1", "Лёша", "а" * 80)
+    assert format_messages_plain([reply], context=[word]).startswith("| Лёша: " + "а" * 60 + "...\n")
 
 
 # ---------- format_messages_by_day ----------
@@ -109,7 +122,8 @@ def test_format_by_day():
         "[118] 23:50 Тимур: вчерашнее",
         "— 8 окт —",
         "[120] 18:40 Тимур: кто сегодня играет?",
-        "[121] 18:41 Вова → [120]: Спартак ⏎ с ЦСКА",
+        "| [120] Тимур: кто сегодня играет?",
+        "[121] 18:41 Вова: Спартак ⏎ с ЦСКА",
         "[122] 18:42 Бот: будет жарко",
         "— 9 окт —",
         "[130] 09:05 Вова: утро",
@@ -138,12 +152,12 @@ async def test_filter_pass_and_prompt():
     assert c["schema"] == FILTER_SCHEMA and list(FILTER_SCHEMA["properties"]) == ["decision"]
     prompt = c["prompt"]
     assert "[" not in prompt  # без id
-    assert prompt.startswith("Текущий разговор (формат «что ответил → кому ответил»):\n")
+    assert prompt.startswith("Текущий разговор (строка с «|» над сообщением — то, на что оно отвечает):\n")
     assert "Сводка" not in prompt and "Колобок" not in prompt  # ни сводки, ни имени бота
     current, new = prompt.split("\n\nНеобработанные сообщения:\n")
     assert "18:42 Бот: будет жарко" in current and MSGS[3].text not in current
     # исходное сообщение ищется и среди обработанных
-    assert new == "18:42 Вова: бот, кто выиграет? → Бот: будет жарко"
+    assert new == "| Бот: будет жарко\n18:42 Вова: бот, кто выиграет?"
     assert "Колобок" not in c["system"]
 
 
@@ -169,26 +183,27 @@ async def test_filter_broken_json_twice_fails():
 async def test_queries_cleanup():
     answer = {"queries": ["  университет, где учится Тимур ", "Вова", "", "Вова", 5, None, "   ", "Колобок"]}
     llm = FakeLLM({"associations": [answer]})
-    queries, call = await run_associations(llm, "cheap", MSGS, {"123"}, limit=8)
+    queries, call = await run_associations(llm, "cheap", MSGS, {"123"}, summary="9 окт 15:00 — Спорили о матче.")
     assert queries == ["университет, где учится Тимур", "Вова", "Колобок"]
     assert call.step == "associations"
     c = llm.calls[0]
-    assert c["system"] == QUERIES_SYSTEM.format(limit=8)
-    assert "до 8 запросов" in c["system"]
+    assert c["system"] == prompts.text("associations", "system")
+    assert "столько, сколько нужно" in c["system"]  # лимита на число запросов нет
     current, new = c["prompt"].split("\n\nНеобработанные сообщения:\n")
-    assert current.startswith("Текущий разговор")
-    assert new == "18:42 Вова: бот, кто выиграет? → Бот: будет жарко"
+    assert current.startswith("Память о чате:\n9 окт 15:00 — Спорили о матче.\n\nТекущий разговор")
+    assert new == "| Бот: будет жарко\n18:42 Вова: бот, кто выиграет?"
 
 
-async def test_queries_limit_and_empty():
-    llm = FakeLLM({"associations": [{"queries": ["а", "б", "в", "а", "г"]}, {"queries": []}, {}]})
-    queries, _ = await run_associations(llm, "cheap", MSGS, set(), limit=3)
-    assert queries == ["а", "б", "в"]
-    assert (await run_associations(llm, "cheap", MSGS, set(), limit=3))[0] == []
-    assert (await run_associations(llm, "cheap", MSGS, set(), limit=3))[0] == []  # без поля queries
+async def test_queries_all_kept_and_empty():
+    many = [f"запрос {i}" for i in range(20)]
+    llm = FakeLLM({"associations": [{"queries": [*many, "запрос 0"]}, {"queries": []}, {}]})
+    queries, _ = await run_associations(llm, "cheap", MSGS, set())
+    assert queries == many  # сколько агент составил, столько и остаётся; повторы убраны
+    assert (await run_associations(llm, "cheap", MSGS, set()))[0] == []
+    assert (await run_associations(llm, "cheap", MSGS, set()))[0] == []  # без поля queries
 
 
 async def test_queries_strict_schema_fails():
     llm = FakeLLM({"associations": [{"queries": "Вова"}, {"queries": [1]}]}, strict=True)
     with pytest.raises(StepFailed):
-        await run_associations(llm, "cheap", MSGS, set(), limit=3)
+        await run_associations(llm, "cheap", MSGS, set())

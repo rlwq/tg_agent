@@ -2,6 +2,7 @@
 
 import json
 import math
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -216,6 +217,17 @@ async def test_anthropic_string_prompt_not_cached():
     kw = client.messages.kwargs[0]
     assert kw["messages"] == [{"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}]
     assert kw["system"][0]["cache_control"] == CACHE  # system кешируется всегда
+
+
+async def test_anthropic_image_goes_before_text():
+    client = stub_client(resp(OK))
+    jpeg, png = b"\xff\xd8\xff\xe0jpeg", b"\x89PNG\r\n\x1a\npng"
+    await AnthropicLLM(client).json("vision", "claude-haiku-5-5", "SYS", "PROMPT", SCHEMA, images=[jpeg, png])
+    content = client.messages.kwargs[0]["messages"][0]["content"]
+    assert [b["type"] for b in content] == ["image", "image", "text"]
+    assert content[0]["source"] == {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}
+    assert content[1]["source"]["media_type"] == "image/png"
+    assert client.messages.kwargs[0]["output_config"]["effort"] == "low"  # DEFAULT_EFFORT для vision
 
 
 async def test_anthropic_at_most_three_cached_parts():

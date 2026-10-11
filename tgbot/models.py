@@ -35,6 +35,8 @@ class Message:
     reply_to: str | None = None
     is_bot: bool = False
     author_tag: str | None = None  # ник автора в Telegram без @: по нему /name переименовывает его сообщения
+    photo: str | None = None  # file_id фото в Telegram, пока шаг «зрение» его не описал; потом None
+    forwarded_from: str | None = None  # от кого переслано (человек, чат или канал), если сообщение пересланное
 
 
 @dataclass

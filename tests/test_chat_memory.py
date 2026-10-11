@@ -6,7 +6,8 @@ import pytest
 
 from tests.fakes import FakeLLM
 from tgbot.agents.common import now_line
-from tgbot.agents.chat_memory import SCHEMA, SYSTEM, run_chat_memory
+from tgbot import prompts
+from tgbot.agents.chat_memory import SCHEMA, run_chat_memory
 from tgbot.models import Message, StepFailed
 
 NOW = datetime(2026, 10, 9, 15, 25, tzinfo=UTC)
@@ -39,7 +40,7 @@ async def test_result_and_prompt():
     assert res.summary == "8 окт 18:40 Тимур и Вова обсуждали матч Спартак — ЦСКА."
     assert call.step == "chat_memory" and call.parsed == answer
     c = llm.calls[0]
-    assert c["system"] == SYSTEM.format(keep=15, words=300)
+    assert c["system"] == prompts.render("chat_memory", "system", keep=15, words=300)
     assert "не больше 15 сообщений" in c["system"] and "не больше 300 слов" in c["system"]
     assert c["schema"] == SCHEMA
     assert c["prompt"].splitlines() == [
@@ -48,10 +49,11 @@ async def test_result_and_prompt():
         "Память:",
         "Тимур сменил работу (7 окт 10:00).",
         "",
-        "Текущий разговор (формат «[id] время автор → [ответ на id]: текст»):",
+        "Текущий разговор (формат «[id] время автор: текст»; строка с «|» над сообщением — то, на что оно отвечает):",
         "— 8 окт —",
         "[120] 18:40 Тимур: кто сегодня играет?",
-        "[121] 18:41 Вова → [120]: Спартак с ЦСКА",
+        "| [120] Тимур: кто сегодня играет?",
+        "[121] 18:41 Вова: Спартак с ЦСКА",
         "[122] 18:42 Бот: будет жарко",
         "— 9 окт —",
         "[130] 18:05 Вова: ну что, кто выиграл?",

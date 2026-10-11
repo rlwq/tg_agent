@@ -98,6 +98,7 @@ class CycleLog:
         self.logs_dir = Path(logs_dir)
         self.logger = logger
         self._t0 = time.monotonic()
+        self._t1: float | None = None  # когда цикл остановил часы (freeze)
         self._lines: list[str] = []
         self._calls: list[LLMCall] = []
         self._data: dict[str, Any] = {}
@@ -106,14 +107,21 @@ class CycleLog:
         hhmmss = local(self.trigger.at).strftime("%H:%M:%S")
         return f"── {hhmmss} · цикл #{self.n} · триггер: {describe_trigger(self.trigger)} ──"
 
-    def step(self, name: str, first: str, *more: str) -> None:
-        """Строка шага: имя в колонке, текст; доп. строки с отступом под текстом."""
-        self._lines.append(f"{name:<{NAME_WIDTH - 1}} {first}")
-        for line in more:
-            self._lines.append(" " * NAME_WIDTH + line)
+    def step(self, name: str, first: str, *more: str, top: bool = False) -> None:
+        """Строка шага: имя в колонке, текст; доп. строки с отступом под текстом. top — в начало блока."""
+        lines = [f"{name:<{NAME_WIDTH - 1}} {first}", *(" " * NAME_WIDTH + line for line in more)]
+        if top:
+            self._lines[:0] = lines
+        else:
+            self._lines += lines
 
-    def error(self, name: str, reason: str) -> None:
-        self.step(name, f"ОШИБКА · {reason}")
+    def error(self, name: str, reason: str, top: bool = False) -> None:
+        self.step(name, f"ОШИБКА · {reason}", top=top)
+
+    def freeze(self) -> None:
+        """Останавливает часы цикла: то, что доделывается в фоне, в его время не входит."""
+        if self._t1 is None:
+            self._t1 = time.monotonic()
 
     def calls(self, *calls: LLMCall) -> None:
         self._calls.extend(calls)
@@ -123,7 +131,7 @@ class CycleLog:
 
     @property
     def elapsed(self) -> float:
-        return time.monotonic() - self._t0
+        return (self._t1 or time.monotonic()) - self._t0
 
     @property
     def all_calls(self) -> list[LLMCall]:
@@ -138,7 +146,7 @@ class CycleLog:
 
         compact=True (цикл со skip): без строки «итого», время и стоимость дописываются в последнюю строку.
         """
-        dur = time.monotonic() - self._t0
+        dur = self.elapsed
         tokens = sum(c.tokens for c in self._calls)
         cost = sum(c.cost_usd or 0 for c in self._calls)
         lines = [self.header(), *self._lines]

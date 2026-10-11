@@ -32,11 +32,11 @@ class FakeLLM(BaseLLM):
         """Имена шагов в порядке вызовов (повторы видны дважды)."""
         return [c["step"] for c in self.calls]
 
-    async def _complete(self, step, model, system, parts, schema, max_tokens) -> Completion:
+    async def _complete(self, step, model, system, parts, schema, max_tokens, images=None) -> Completion:
         prompt = "\n\n".join(parts)
         self.calls.append({
             "step": step, "model": model, "system": system, "prompt": prompt, "parts": list(parts),
-            "schema": schema, "max_tokens": max_tokens,
+            "schema": schema, "max_tokens": max_tokens, "images": list(images or []),
         })
         queue = self.responses.get(step)
         if not queue:

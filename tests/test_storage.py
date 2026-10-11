@@ -73,3 +73,15 @@ def test_file_persistence(tmp_path):
     s2 = Store(p)
     assert s2.get_message("1") is not None
     assert s2.get_state("pinned_id") == "1"
+
+
+def test_photo_waits_until_seen():
+    s = Store(":memory:")
+    s.add_message(msg("1", text="[фото] смотрите", photo="file-1", forwarded_from="Игнат"))
+    s.add_message(msg("2", text="[фото]", photo="file-2"))
+    assert s.get_message("1").photo == "file-1" and s.get_message("1").forwarded_from == "Игнат"
+    s.photo_seen("1", "[фото: кот на диване] смотрите")
+    seen = s.get_message("1")
+    assert seen.text == "[фото: кот на диване] смотрите" and seen.photo is None
+    s.photo_seen("2")  # описать не вышло: текст прежний, фото больше не ждёт
+    assert (s.get_message("2").text, s.get_message("2").photo) == ("[фото]", None)

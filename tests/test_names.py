@@ -92,7 +92,8 @@ def test_migrates_old_databases(tmp_path):
     db.close()
     s = Store(path)
     assert s.names() == [("anya_m", "Мелкая"), ("gleb_o", "Глеб")]
-    assert s.get_message("1").author_tag == "gleb_o"
+    assert s.get_message("1").author_tag == "gleb_o" and s.get_message("1").photo is None  # колонки photo
+    assert s.get_message("1").forwarded_from is None  # и forwarded_from добавлены
     assert s.get_state("pending_names") is None
     assert "people" not in {r[0] for r in s.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     Store(path)  # повторное открытие уже мигрированной базы

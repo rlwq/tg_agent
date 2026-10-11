@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-AGENTS = ("filter", "chat_memory", "associations", "chronicler", "responder")
+AGENTS = ("vision", "filter", "chat_memory", "associations", "chronicler", "responder")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -52,6 +52,8 @@ class Settings:
     timezone: str = "UTC"  # часовой пояс чата: в нём агенты видят время сообщений и «Сейчас»
 
     # Модель и effort каждого агента. Пустой effort = дефолт модели
+    vision_model: str = "claude-haiku-5-5"
+    vision_effort: str = "low"
     filter_model: str = "claude-haiku-5-5"
     filter_effort: str = "low"
     chat_memory_model: str = "claude-haiku-5-5"
@@ -77,9 +79,8 @@ class Settings:
     memory_max_words: int = 300  # длина текста памяти о чате, не больше
 
     # Память о мире и ответчик
-    queries_max: int = 8  # запросов к памяти о мире от агента-ассоциаций, не больше
-    search_per_query_k: int = 3  # фактов на один запрос
-    search_k: int = 30  # фактов всего, не больше
+    search_per_query_k: int = 10  # фактов на один запрос
+    search_k: int = 200  # фактов всего за цикл: страховка, а не рабочий лимит — запросы не должны его выбирать
     # add летописца заменяет старый факт новым только при почти одинаковом тексте. У multilingual-e5 косинусы
     # сжаты: несвязанные факты дают ~0.85, разные похожие («Вова болеет за Спартак» / «Тимур болеет за ЦСКА»)
     # ~0.95, как и настоящий перефраз; при 0.92 бот стирал чужие факты. Исправлять факты — дело update летописца

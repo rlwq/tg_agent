@@ -14,7 +14,6 @@ from tgbot.storage import Store
 from tests.fakes import FakeLLM
 
 T0 = datetime(2026, 10, 8, 18, 40, tzinfo=UTC)
-CONVERSATION = "сегодня матч Спартак ЦСКА\nЦСКА порвёт\nбот, кто выиграет?"
 
 
 class FakeChat:
@@ -31,6 +30,12 @@ class FakeChat:
 
     async def typing(self):
         self.typed = getattr(self, "typed", 0) + 1
+
+    async def photo(self, file_id):
+        if self.fail:
+            raise RuntimeError("сеть отвалилась")
+        self.photos = [*getattr(self, "photos", []), file_id]
+        return f"JPEG:{file_id}".encode()
 
     async def react(self, msg_id, emoji):
         if self.fail:
@@ -168,10 +173,91 @@ async def test_silent_responder(tmp_path):
     assert chat.sent == []
 
 
+async def test_chat_memory_reaches_associations_and_chronicler(tmp_path):
+    llm = FakeLLM({"filter": [PASS], "associations": [{"queries": ["матч"]}], "responder": [{"actions": []}],
+                   "chronicler": [NOTHING]})
+    orch, store, _ = make(tmp_path, llm)
+    store.set_state("summary", "8 окт 12:00 — Договорились смотреть матч у Тимура.")
+    await orch.run_cycle(trig())
+    for step in ("associations", "chronicler", "responder"):
+        assert "Память о чате:\n8 окт 12:00 — Договорились смотреть матч у Тимура." in of(llm, step)["prompt"], step
+
+
+# ---------- зрение ----------
+
+
+async def test_vision_describes_new_photo_once(tmp_path):
+    llm = FakeLLM({"vision": [{"description": "Вова в шарфе Спартака"}], "filter": [SKIP, SKIP]})
+    chat = FakeChat()
+    orch, store, _ = make(tmp_path, llm, chat)
+    store.set_state("summary", "8 окт 12:00 — Ждут матч.")
+    store.add_message(Message("4", "Вова", "[фото] готов", T0 + timedelta(seconds=3), photo="file-4"))
+    block = await orch.run_cycle(trig())
+
+    assert llm.steps() == ["vision", "filter"] and chat.photos == ["file-4"]
+    seen = of(llm, "vision")
+    assert seen["images"] == [b"JPEG:file-4"]
+    assert "Память о чате:\n8 окт 12:00 — Ждут матч." in seen["prompt"] and "сегодня матч Спартак ЦСКА" in seen["prompt"]
+    assert seen["prompt"].endswith("Сообщение с фото:\n18:40 Вова: [фото] готов")
+    # описание встало в сообщение, и фильтр видит уже текст
+    assert (store.get_message("4").text, store.get_message("4").photo) == ("[фото: Вова в шарфе Спартака] готов", None)
+    assert "Вова: [фото: Вова в шарфе Спартака] готов" in of(llm, "filter")["prompt"]
+    assert body(block)[0] == "зрение       Вова «Вова в шарфе Спартака»"
+    assert "подробно: details/1.json" in block and details(tmp_path)["steps"][0]["step"] == "vision"
+
+    await orch.run_cycle(trig())  # второй раз то же сообщение не описывается
+    assert llm.steps().count("vision") == 1
+
+
+async def test_vision_same_photo_in_new_message_is_described_again(tmp_path):
+    # кеша по картинке нет: тот же файл в новом сообщении описывается заново, с новым контекстом
+    llm = FakeLLM({"vision": [{"description": "кот"}, {"description": "тот же кот, теперь это мем"}], "filter": [SKIP, SKIP]})
+    orch, store, _ = make(tmp_path, llm)
+    store.add_message(Message("4", "Вова", "[фото]", T0 + timedelta(seconds=3), photo="same-file"))
+    await orch.run_cycle(trig())
+    store.add_message(Message("5", "Тимур", "[фото]", T0 + timedelta(seconds=9), photo="same-file"))
+    await orch.run_cycle(trig())
+    assert llm.steps().count("vision") == 2
+    assert "Вова: [фото: кот]" in of(llm, "vision")["prompt"]  # второе описание видит разговор с первым
+    assert store.get_message("5").text == "[фото: тот же кот, теперь это мем]"
+
+
+async def test_vision_failure_leaves_photo_mark(tmp_path):
+    llm = FakeLLM({"vision": [RuntimeError("500")], "filter": [SKIP, SKIP]})
+    orch, store, _ = make(tmp_path, llm)
+    store.add_message(Message("4", "Вова", "[фото]", T0 + timedelta(seconds=3), photo="file-4"))
+    store.add_message(Message("5", "Тимур", "[фото]", T0 + timedelta(seconds=4), photo="file-5"))
+    orch.chat.photo = fail_on("file-5", orch.chat.photo)
+    block = await orch.run_cycle(trig())
+    assert body(block)[:2] == [
+        "зрение       ОШИБКА · Вова: ошибка API: RuntimeError: 500 · осталось «[фото]»",
+        "             ОШИБКА · Тимур: фото не скачалось: RuntimeError: нет файла · осталось «[фото]»",
+    ]
+    assert [(store.get_message(i).text, store.get_message(i).photo) for i in "45"] == [("[фото]", None)] * 2
+    assert "Вова: [фото]" in of(llm, "filter")["prompt"]  # цикл идёт дальше
+    await orch.run_cycle(trig())
+    assert llm.steps().count("vision") == 1  # повторных попыток нет
+
+
+async def test_no_photo_no_vision_step(tmp_path):
+    llm = FakeLLM({"filter": [SKIP]})
+    orch, store, _ = make(tmp_path, llm)
+    block = await orch.run_cycle(trig())
+    assert llm.steps() == ["filter"] and "зрение" not in block
+
+
+def fail_on(bad, real):
+    async def photo(file_id):
+        if file_id == bad:
+            raise RuntimeError("нет файла")
+        return await real(file_id)
+    return photo
+
+
 # ---------- агент памяти о чате ----------
 
 
-async def test_chat_memory_runs_first_by_threshold(tmp_path):
+async def test_chat_memory_runs_by_threshold_and_filter_sees_uncut(tmp_path):
     llm = FakeLLM({
         "chat_memory": [{"new_pinned_id": "2", "summary": "8 окт 18:40 Вова сказал, что сегодня матч"}],
         "filter": [SKIP],
@@ -184,7 +270,7 @@ async def test_chat_memory_runs_first_by_threshold(tmp_path):
     assert store.get_state("summary") == "8 окт 18:40 Вова сказал, что сегодня матч"
     assert "не больше 5 сообщений" in llm.calls[0]["system"] and "не больше 100 слов" in llm.calls[0]["system"]
     assert "Память:\n(пусто)" in llm.calls[0]["prompt"]
-    assert "сегодня матч Спартак ЦСКА" not in of(llm, "filter")["prompt"]  # фильтр видит сокращённый разговор
+    assert "сегодня матч Спартак ЦСКА" in of(llm, "filter")["prompt"]  # фильтр видит разговор до сокращения
     assert body(block) == [
         "агент памяти о чате закреплённое сдвинуто на 1 сообщение · память 8 слов",
         "             повод: в текущем разговоре 3 сообщения",
@@ -193,7 +279,7 @@ async def test_chat_memory_runs_first_by_threshold(tmp_path):
     assert "подробно: details/1.json" in block  # с агентом памяти о чате цикл не сжимается до двух строк
 
 
-async def test_chat_memory_clamped_to_chain_and_summary_to_responder(tmp_path):
+async def test_chat_memory_clamped_to_chain_and_agents_see_uncut(tmp_path):
     llm = FakeLLM({
         "chat_memory": [{"new_pinned_id": "3", "summary": "Матч Спартак — ЦСКА"}],
         "filter": [PASS],
@@ -206,7 +292,56 @@ async def test_chat_memory_clamped_to_chain_and_summary_to_responder(tmp_path):
     assert store.get_state("pinned_id") == "2"
     assert "агент памяти о чате закреплённое сдвинуто на 1 сообщение · память 4 слова (прижато к началу свежей цепочки)" in block
     assert "повод: текущий разговор ≈" in block
-    assert of(llm, "responder")["parts"][0] == "Память о чате:\nМатч Спартак — ЦСКА"
+    # агенты этого цикла видят память о чате и разговор как до сокращения, хотя агент памяти уже закончил
+    assert of(llm, "responder")["parts"][0] == "Память о чате:\n(пусто)"
+    for step in ("filter", "associations", "responder", "chronicler"):
+        assert "сегодня матч Спартак ЦСКА" in of(llm, step)["prompt"], step
+    assert store.get_state("summary") == "Матч Спартак — ЦСКА"  # следующий цикл увидит уже новую память
+
+
+class SlowMemoryLLM(FakeLLM):
+    """Агент памяти о чате не отвечает, пока его не отпустят (gate)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.gate = asyncio.Event()
+
+    async def _complete(self, step, *args):
+        if step == "chat_memory":
+            await self.gate.wait()
+        return await super()._complete(step, *args)
+
+
+async def test_chat_memory_does_not_block_pipeline(tmp_path):
+    llm = SlowMemoryLLM({
+        "chat_memory": [{"new_pinned_id": "3", "summary": "Матч Спартак — ЦСКА"}],
+        "filter": [PASS, SKIP, SKIP],
+        "associations": [{"queries": ["матч"]}],
+        "responder": [{"actions": [act("react", "3", "👍")]}],
+        "chronicler": [NOTHING],
+    })
+    chat = FakeChat()
+    orch, store, _ = make(tmp_path, llm, chat, memory_max_messages=2)
+
+    orch.fire(trig(chain_start_id="3"))
+    await orch._task  # пайплайн первого цикла закончил, агент памяти о чате ещё работает
+    assert chat.sent == [("react", "👍", "3")]
+    assert store.get_state("pinned_id") is None and not (tmp_path / "details" / "1.json").exists()
+
+    orch.fire(trig())  # второй цикл идёт, не дожидаясь памяти, и второго агента памяти не запускает
+    await orch._task
+    assert "сегодня матч Спартак ЦСКА" in of(llm, "filter")["prompt"]
+    assert "chat_memory" not in llm.steps() and (tmp_path / "details" / "2.json").exists()
+
+    llm.gate.set()
+    await orch.wait_idle()
+    assert llm.steps().count("chat_memory") == 1 and store.get_state("pinned_id") == "3"
+    first = details(tmp_path)
+    assert first["readable"][1].startswith("агент памяти о чате закреплённое сдвинуто на 2 сообщения")
+    assert [s["step"] for s in first["steps"]][-1] == "chat_memory"
+
+    await orch.run_cycle(trig())  # третий цикл видит уже сокращённый разговор и новую память
+    assert "сегодня матч Спартак ЦСКА" not in of(llm, "filter")["prompt"]
 
 
 async def test_chat_memory_failure_keeps_going(tmp_path):
@@ -223,7 +358,7 @@ async def test_chat_memory_failure_keeps_going(tmp_path):
     assert body(block)[0] == "агент памяти о чате ОШИБКА · ошибка API: RuntimeError: 500 · разговор не сокращён"
     assert store.get_state("pinned_id") is None
     assert chat.sent == [("react", "👍", "3")]
-    assert [s["step"] for s in details(tmp_path)["steps"]][0] == "chat_memory"
+    assert "chat_memory" in [s["step"] for s in details(tmp_path)["steps"]]
 
 
 # ---------- фильтр ----------
@@ -287,27 +422,27 @@ async def test_queries_line_shows_three_and_count(tmp_path):
     orch, _, _ = make(tmp_path, llm)
     block = await orch.run_cycle(trig())
     assert "запросы      «Вова», «Тимур», «Спартак», +2" in block
-    assert "до 8 запросов" in of(llm, "associations")["system"]  # queries_max по умолчанию
 
 
-async def test_queries_failure_falls_back_to_conversation(tmp_path):
+async def test_queries_failure_searches_only_authors(tmp_path):
     llm = FakeLLM({"filter": [PASS], "associations": [RuntimeError("500")], "responder": [{"actions": []}],
                    "chronicler": [NOTHING]})
     orch, _, _ = make(tmp_path, llm)
     block = await orch.run_cycle(trig())
-    assert "запросы      ОШИБКА · ошибка API: RuntimeError: 500 · ищем по тексту разговора" in block
-    assert "поиск        2 факта" in block
+    assert "запросы      ОШИБКА · ошибка API: RuntimeError: 500 · ищем только по авторам" in block
     assert sorted(llm.steps()) == ["associations", "chronicler", "filter", "responder"]
-    assert details(tmp_path)["data"]["search"]["queries"] == [CONVERSATION]
+    search = details(tmp_path)["data"]["search"]  # весь разговор запросом не идёт
+    assert search["queries"] == [] and [q["query"] for q in search["by_query"]] == ["автор: Вова", "автор: Тимур"]
 
 
-async def test_empty_queries_fall_back_to_conversation(tmp_path):
+async def test_empty_queries_search_only_authors(tmp_path):
     llm = FakeLLM({"filter": [PASS], "associations": [{"queries": ["", "  "]}], "responder": [{"actions": []}],
                    "chronicler": [NOTHING]})
     orch, _, _ = make(tmp_path, llm)
     block = await orch.run_cycle(trig())
     assert "запросы      нечего искать" in block
-    assert details(tmp_path)["data"]["search"]["queries"] == [CONVERSATION]
+    search = details(tmp_path)["data"]["search"]  # агент решил, что искать нечего: весь разговор запросом не идёт
+    assert search["queries"] == [] and [q["query"] for q in search["by_query"]] == ["автор: Вова", "автор: Тимур"]
 
 
 async def test_search_per_query_dedup_and_cap(tmp_path):
@@ -344,6 +479,21 @@ async def test_authors_of_new_messages_are_searched_first(tmp_path):
     assert search["authors"] == ["Вова", "Тимур"] and search["queries"] == ["матч"]
     assert [q["query"] for q in search["by_query"]] == ["автор: Вова", "автор: Тимур", "матч"]
     assert "Тимур" in of(llm, "chronicler")["prompt"].split("Текущий разговор")[0]
+
+
+async def test_search_same_fact_from_two_queries_goes_to_prompts_once(tmp_path):
+    # один факт находят два запроса: в промпт он попадает один раз. Два разных факта с одинаковым
+    # текстом остаются оба — такие дубли чистит летописец
+    llm = FakeLLM({"filter": [PASS], "associations": [{"queries": ["Вова Спартак", "болеет за Спартак"]}],
+                   "responder": [{"actions": []}], "chronicler": [NOTHING]})
+    orch, store, world_memory = make(tmp_path, llm)
+    store.add_fact("Тимур болеет за ЦСКА", HashEmbedder().embed(["Тимур болеет за ЦСКА"])[0])
+    await orch.run_cycle(trig())
+    found = details(tmp_path)["data"]["search"]["found"]
+    assert len({f["id"] for f in found}) == len(found) == 3
+    for step in ("responder", "chronicler"):
+        prompt = of(llm, step)["prompt"]
+        assert prompt.count("Вова болеет за Спартак") == 1 and prompt.count("Тимур болеет за ЦСКА") == 2, step
 
 
 async def test_search_nothing_found(tmp_path):
@@ -491,7 +641,7 @@ async def test_filter_sees_only_new_messages_as_unprocessed(tmp_path):
     current, new = of(llm, "filter", 1)["prompt"].split("Необработанные сообщения:\n")
     assert "бот, кто выиграет?" in first  # в первом цикле все сообщения необработанные
     assert "бот, кто выиграет?" in current and "ставлю на ЦСКА" not in current
-    assert new == "18:40 Тимур: ставлю на ЦСКА → Вова: бот, кто выиграет?"
+    assert new == "| Вова: бот, кто выиграет?\n18:40 Тимур: ставлю на ЦСКА"
     assert of(llm, "filter", 2)["prompt"].endswith("Необработанные сообщения:\n(сообщений нет)")
     assert store.get_state("last_seen_id") == "4"
 
@@ -525,18 +675,6 @@ async def test_bot_replies_are_not_unprocessed_next_cycle(tmp_path):
     second = llm.calls[-1]["prompt"]
     assert second.endswith("Необработанные сообщения:\n(сообщений нет)")
     assert "Бот: Ставлю на ничью" in second.split("Необработанные сообщения:")[0]  # но в разговоре виден
-
-
-async def test_fallback_search_gets_full_fact_limit(tmp_path):
-    # без запросов ищем по тексту разговора одним запросом: ему весь search_k, а не search_per_query_k
-    llm = FakeLLM({"filter": [PASS], "associations": [{"queries": []}], "responder": [{"actions": []}],
-                   "chronicler": [NOTHING]})
-    orch, _, world_memory = make(tmp_path, llm, search_per_query_k=1, search_k=10)
-    for i in range(4):
-        world_memory.add(f"Вова и Тимур спорят о матче, факт {i}")
-    await orch.run_cycle(trig())
-    found = json.loads((tmp_path / "details" / "1.json").read_text())["data"]["search"]["found"]
-    assert len(found) == 6  # все факты, а не один
 
 
 async def test_typing_while_responder_works(tmp_path):

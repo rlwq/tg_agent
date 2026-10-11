@@ -5,7 +5,10 @@ from datetime import UTC, datetime
 import pytest
 
 from tests.fakes import FakeLLM
-from tgbot.agents.responder import SCHEMA, SYSTEM, build_prompt, run_responder
+from tgbot import prompts
+from tgbot.agents.responder import REACTIONS, SCHEMA, build_prompt, run_responder
+
+SYSTEM = prompts.render("responder", "system", reactions=" ".join(REACTIONS))
 from tgbot.models import Fact, Message, StepFailed
 
 T = datetime(2026, 10, 8, 18, 42, tzinfo=UTC)
@@ -81,14 +84,15 @@ def test_build_prompt_two_parts():
         "- Вова болеет за Спартак",
         "- Тимур болеет за ЦСКА",
         "",
-        "Текущий разговор (формат «[id] время автор → [ответ на id]: текст»):",
+        "Текущий разговор (формат «[id] время автор: текст»; строка с «|» над сообщением — то, на что оно отвечает):",
         "— 8 окт —",
         "[120] 18:42 Вова: ЦСКА сольёт",
         "[121] 18:42 Тимур: посмотрим",
         "",
         "Необработанные сообщения:",
         "— 8 окт —",
-        "[123] 18:42 Вова → [120]: бот, кто выиграет?",
+        "| [120] Вова: ЦСКА сольёт",  # исходное нашлось среди обработанных
+        "[123] 18:42 Вова: бот, кто выиграет?",
     ]
 
 
@@ -96,7 +100,7 @@ def test_build_prompt_empty():
     parts = build_prompt("", [], MSGS, set(MSGS[i].id for i in range(3)), now=NOW)
     assert parts[0] == "Память о чате:\n(пусто)"
     assert "Известные факты:\n(нет)\n" in parts[1]
-    assert "Текущий разговор (формат «[id] время автор → [ответ на id]: текст»):\n(сообщений нет)" in parts[1]
+    assert "Текущий разговор (формат «[id] время автор: текст»; строка с «|» над сообщением — то, на что оно отвечает):\n(сообщений нет)" in parts[1]
 
 
 async def test_one_call_with_cached_memory_part():

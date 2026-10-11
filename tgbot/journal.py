@@ -20,9 +20,9 @@ from tgbot.models import Message, Trigger, TriggerKind
 log = logging.getLogger("tgbot")
 
 # "queries" — прежнее имя шага агента ассоциаций, оно осталось в старых логах
-STEP_NAMES = {"chat_memory": "агент памяти о чате", "memory": "агент памяти о чате", "filter": "агент-фильтр", "associations": "агент-ассоциаций", "queries": "агент-ассоциаций",
+STEP_NAMES = {"vision": "зрение", "chat_memory": "агент памяти о чате", "memory": "агент памяти о чате", "filter": "агент-фильтр", "associations": "агент-ассоциаций", "queries": "агент-ассоциаций",
               "responder": "агент-ответчик", "chronicler": "агент-летописец"}
-AGENT_FIELDS = {"chat_memory": "memory", "memory": "memory", "filter": "filter", "associations": "associations", "queries": "associations",
+AGENT_FIELDS = {"vision": "vision", "chat_memory": "memory", "memory": "memory", "filter": "filter", "associations": "associations", "queries": "associations",
                 "responder": "responder",
                 "chronicler": "chronicler"}
 
@@ -70,6 +70,8 @@ class CycleView:
     messages: list[Message] = field(default_factory=list)
     new_ids: set[str] = field(default_factory=set)
     summary: str = ""
+    vision: AgentRun | None = None
+    seen: list[ActionView] = field(default_factory=list)  # фото: kind seen (text — описание) или error
     memory: AgentRun | None = None
     memory_reason: str = ""
     memory_cut: int = 0
@@ -128,6 +130,9 @@ class CycleFeed:
             ))
             c.calls += [CallView(e.step, x.model, x.system, x.prompt, x.raw or (x.error or "")) for x in e.calls]
             self.now_step = ""
+        elif isinstance(e, events.PhotoSeen):
+            c.seen.append(ActionView("seen" if e.description else "error", e.description or e.error or "",
+                                     e.message, target_id=e.message.id))
         elif isinstance(e, events.MemoryShifted):
             c.memory_reason, c.memory_cut, c.memory_left, c.memory_words = e.reason, e.cut, e.left, e.words
         elif isinstance(e, events.ContextReady):
@@ -143,7 +148,7 @@ class CycleFeed:
             c.changes.append(ActionView(e.kind, e.text, old=e.old))
         elif isinstance(e, events.CycleFinished):
             c.cost_usd, c.tokens, c.duration_s = e.cost_usd, e.tokens, e.duration_s
-            agents = [c.memory, c.filter, c.associations, c.responder, c.chronicler]
+            agents = [c.vision, c.memory, c.filter, c.associations, c.responder, c.chronicler]
             failed = any(a and a.error for a in agents) or any(a.kind == "error" for a in c.actions + c.changes)
             c.status = "error" if failed else "ok" if e.answered else "silent"
             self.now_step = ""
@@ -169,6 +174,8 @@ def cycle_to_dict(c: CycleView) -> dict:
         "duration_s": None if c.duration_s is None else round(c.duration_s, 3),
         "cost_usd": None if c.cost_usd is None else round(c.cost_usd, 6), "tokens": c.tokens,
         "message_ids": c.message_ids or [m.id for m in c.messages], "new_ids": sorted(c.new_ids), "summary": c.summary,
+        "vision": _run_to_dict(c.vision),
+        "seen": [{"kind": a.kind, "text": a.text, "target_id": a.target_id} for a in c.seen],
         "memory": _run_to_dict(c.memory), "memory_reason": c.memory_reason, "memory_cut": c.memory_cut,
         "memory_left": c.memory_left, "memory_words": c.memory_words,
         "filter": _run_to_dict(c.filter), "passed": c.passed,
@@ -191,6 +198,8 @@ def cycle_from_dict(d: dict) -> CycleView:
         at=datetime.fromisoformat(d["at"]), trigger=d["trigger"], n=d.get("n"), status=d.get("status", "silent"),
         duration_s=d.get("duration_s"), cost_usd=d.get("cost_usd"), tokens=d.get("tokens", 0),
         message_ids=list(d.get("message_ids", [])), new_ids=set(d.get("new_ids", [])), summary=d.get("summary", ""),
+        vision=_run_from_dict(d.get("vision")),
+        seen=[ActionView(a["kind"], a["text"], target_id=a.get("target_id")) for a in d.get("seen", [])],
         memory=_run_from_dict(d.get("memory")), memory_reason=d.get("memory_reason", ""),
         memory_cut=d.get("memory_cut", 0), memory_left=d.get("memory_left", 0), memory_words=d.get("memory_words", 0),
         filter=_run_from_dict(d.get("filter")), passed=d.get("passed"),

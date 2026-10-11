@@ -33,23 +33,43 @@ def _short(text: str, limit: int = 30) -> str:
     return cut + "..."
 
 
+def _author(m: Message) -> str:
+    """Кто написал; у пересланного — ещё и от кого переслано."""
+    name = "Бот" if m.is_bot else m.author
+    return f"{name} (переслано от {m.forwarded_from})" if m.forwarded_from else name
+
+
+def _text(m: Message) -> str:
+    return m.text.replace(chr(10), " ⏎ ")
+
+
+def _quote(m: Message, by_id: dict[str, Message], with_id: bool = False) -> str | None:
+    """Строка над ответом, как в Discord: `| Тимур: начало исходного...`. Исходное ищется среди показанных
+    сообщений; если его там нет — `| раннее сообщение`. None, если сообщение не ответ."""
+    if not m.reply_to:
+        return None
+    orig = by_id.get(m.reply_to)
+    tag = f"[{m.reply_to}] " if with_id else ""
+    if orig is None:
+        return f"| {tag}раннее сообщение"
+    return f"| {tag}{'Бот' if orig.is_bot else orig.author}: {_short(orig.text, QUOTE_LEN)}"
+
+
+QUOTE_LEN = 60  # сколько символов исходного сообщения показывать над ответом
+
+
 def format_messages_plain(msgs: list[Message], context: list[Message] = ()) -> str:
-    """Без id: `18:42 Вова: текст → Тимур: начало исходного...`. Бот всегда подписан «Бот».
-    Исходное сообщение ищется в msgs и context; если его там нет, стрелка ведёт на «раннее сообщение»."""
+    """Без id: `18:42 Вова: текст`. Над ответом — строка с исходным сообщением: `| Тимур: начало...`.
+    Пересланное: `18:42 Вова (переслано от Игнат): текст`. Бот всегда подписан «Бот».
+    Исходное сообщение ищется в msgs и context."""
     if not msgs:
         return "(сообщений нет)"
     by_id = {m.id: m for m in [*context, *msgs]}
-
-    def author(m: Message) -> str:
-        return "Бот" if m.is_bot else m.author
-
     lines = []
     for m in msgs:
-        line = f"{_hhmm(m)} {author(m)}: {m.text.replace(chr(10), ' ⏎ ')}"
-        if m.reply_to:
-            orig = by_id.get(m.reply_to)
-            line += f" → {author(orig)}: {_short(orig.text)}" if orig else " → раннее сообщение"
-        lines.append(line)
+        if quote := _quote(m, by_id):
+            lines.append(quote)
+        lines.append(f"{_hhmm(m)} {_author(m)}: {_text(m)}")
     return "\n".join(lines)
 
 
@@ -75,20 +95,22 @@ def now_line(d: datetime) -> str:
     return f"{weekday(d)}, {day_month(d)} {local(d):%H:%M}"
 
 
-def format_messages_by_day(msgs: list[Message]) -> str:
-    """С id, день отдельной строкой при смене дня: `— 8 окт —`, затем `[123] 18:42 Вова → [120]: текст`.
-    Бот подписан «Бот»."""
+def format_messages_by_day(msgs: list[Message], context: list[Message] = ()) -> str:
+    """С id, день отдельной строкой при смене дня: `— 8 окт —`, затем `[123] 18:42 Вова: текст`.
+    Над ответом — строка с исходным сообщением и его id: `| [120] Тимур: начало...`.
+    Пересланное: `[123] 18:42 Вова (переслано от Игнат): текст`. Бот подписан «Бот»."""
     if not msgs:
         return "(сообщений нет)"
+    by_id = {m.id: m for m in [*context, *msgs]}
     lines, day = [], None
     for m in msgs:
         d = day_month(m.ts)
         if d != day:
             lines.append(f"— {d} —")
             day = d
-        author = "Бот" if m.is_bot else m.author
-        arrow = f" → [{m.reply_to}]" if m.reply_to else ""
-        lines.append(f"[{m.id}] {_hhmm(m)} {author}{arrow}: {m.text.replace(chr(10), ' ⏎ ')}")
+        if quote := _quote(m, by_id, with_id=True):
+            lines.append(quote)
+        lines.append(f"[{m.id}] {_hhmm(m)} {_author(m)}: {_text(m)}")
     return "\n".join(lines)
 
 

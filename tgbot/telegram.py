@@ -9,6 +9,7 @@ from aiogram.enums import ChatAction
 from aiogram.types import Message as TgMessage
 from aiogram.types import ReactionTypeEmoji, ReplyParameters
 
+from .agents.vision import PHOTO
 from .models import Message
 from .storage import Store
 
@@ -22,7 +23,10 @@ def author_name(tg: TgMessage) -> str:
 
 
 def message_text(tg: TgMessage) -> str:
-    """Текст или подпись; для медиа без подписи короткая пометка, чтобы сообщение не потерялось."""
+    """Текст или подпись; для медиа без подписи короткая пометка, чтобы сообщение не потерялось.
+    Фото помечается всегда, и с подписью: шаг «зрение» потом впишет в пометку описание."""
+    if tg.photo:
+        return f"{PHOTO} {tg.caption}" if tg.caption else PHOTO
     if tg.text or tg.caption:
         return tg.text or tg.caption
     for attr, label in (
@@ -36,8 +40,24 @@ def message_text(tg: TgMessage) -> str:
     return "[сообщение]"
 
 
-def to_message(tg: TgMessage, bot_id: int, author: str | None = None) -> Message:
-    """author — как показывать автора агентам (имя из /name); по умолчанию подпись в Telegram."""
+def forwarded_from(tg: TgMessage, bot_id: int, names: dict[str, str] | None = None) -> str | None:
+    """От кого переслано сообщение: имя человека (из /name по нику, если оно задано), название чата
+    или канала. None — сообщение не пересланное."""
+    origin = getattr(tg, "forward_origin", None)
+    if origin is None:
+        return None
+    user = getattr(origin, "sender_user", None)
+    if user is not None:
+        if user.id == bot_id:
+            return "Бот"
+        return (names or {}).get((user.username or "").lower()) or user.full_name
+    chat = getattr(origin, "sender_chat", None) or getattr(origin, "chat", None)
+    return getattr(origin, "sender_user_name", None) or (chat.title if chat else None) or "кто-то"
+
+
+def to_message(tg: TgMessage, bot_id: int, author: str | None = None, names: dict[str, str] | None = None) -> Message:
+    """author — как показывать автора агентам (имя из /name); по умолчанию подпись в Telegram.
+    names — имена из /name по никам: так же подписывается тот, от кого сообщение переслано."""
     return Message(
         id=str(tg.message_id),
         author=author or author_name(tg),
@@ -46,6 +66,8 @@ def to_message(tg: TgMessage, bot_id: int, author: str | None = None) -> Message
         reply_to=str(tg.reply_to_message.message_id) if tg.reply_to_message else None,
         is_bot=bool(tg.from_user and tg.from_user.id == bot_id),
         author_tag=((tg.from_user.username or "").lower() or None) if tg.from_user else None,
+        photo=tg.photo[-1].file_id if tg.photo else None,  # самый крупный размер
+        forwarded_from=forwarded_from(tg, bot_id, names),
     )
 
 
@@ -107,3 +129,7 @@ class TelegramChat:
 
     async def typing(self) -> None:
         await self.bot.send_chat_action(self.chat_id, ChatAction.TYPING)
+
+    async def photo(self, file_id: str) -> bytes:
+        buf = await self.bot.download(file_id)
+        return buf.read()
